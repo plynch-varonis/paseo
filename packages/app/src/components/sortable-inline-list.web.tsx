@@ -1,4 +1,5 @@
-import { useCallback, useMemo, type ReactElement } from "react";
+import { useCallback, useLayoutEffect, useMemo, useRef, type ReactElement } from "react";
+import type { LayoutChangeEvent } from "react-native";
 import { SortableContext, horizontalListSortingStrategy, useSortable } from "@dnd-kit/sortable";
 import type { DraggableRenderItemInfo } from "./draggable-list.types";
 import type {
@@ -17,6 +18,7 @@ function SortableItem<T>({
   itemData,
   externalDndContext,
   itemStyle,
+  onItemLayout,
 }: {
   id: string;
   item: T;
@@ -26,12 +28,44 @@ function SortableItem<T>({
   itemData?: Record<string, unknown>;
   externalDndContext: boolean;
   itemStyle?: SortableInlineItemStyle;
+  onItemLayout?: (id: string, event: LayoutChangeEvent) => void;
 }): ReactElement {
   const { attributes, listeners, setNodeRef, setActivatorNodeRef, isDragging } = useSortable({
     id,
     disabled: !externalDndContext,
     data: itemData,
   });
+  const elementRef = useRef<HTMLDivElement | null>(null);
+  const attachRef = useCallback(
+    (node: HTMLDivElement | null) => {
+      elementRef.current = node;
+      setNodeRef(node);
+    },
+    [setNodeRef],
+  );
+
+  useLayoutEffect(() => {
+    if (!onItemLayout) return;
+    const node = elementRef.current;
+    if (!node) return;
+    const report = () => {
+      onItemLayout(id, {
+        nativeEvent: {
+          layout: {
+            x: node.offsetLeft,
+            y: node.offsetTop,
+            width: node.offsetWidth,
+            height: node.offsetHeight,
+          },
+        },
+      } as LayoutChangeEvent);
+    };
+    report();
+    if (typeof ResizeObserver === "undefined") return;
+    const observer = new ResizeObserver(report);
+    observer.observe(node);
+    return () => observer.disconnect();
+  }, [id, onItemLayout]);
 
   const drag = useCallback(() => {
     // dnd-kit handles drag initiation via listeners
@@ -64,7 +98,7 @@ function SortableItem<T>({
   };
 
   return (
-    <div ref={setNodeRef} style={style}>
+    <div ref={attachRef} style={style}>
       {renderItem(info)}
     </div>
   );
@@ -78,6 +112,7 @@ export function SortableInlineList<T>({
   activeId = null,
   getItemData,
   itemStyle,
+  onItemLayout,
 }: SortableInlineListProps<T>): ReactElement {
   const ids = useMemo(
     () => data.map((item, index) => keyExtractor(item, index)),
@@ -99,6 +134,7 @@ export function SortableInlineList<T>({
             itemData={getItemData?.(item, index)}
             externalDndContext={externalDndContext}
             itemStyle={itemStyle}
+            onItemLayout={onItemLayout}
           />
         );
       })}
