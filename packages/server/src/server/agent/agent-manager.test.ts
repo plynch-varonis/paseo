@@ -77,6 +77,9 @@ import type {
   AgentOptionControl,
   AgentLaunchContext,
   AgentMetric,
+  AgentPermissionAdviceAssessment,
+  AgentPermissionRequest,
+  AgentPermissionResponse,
   AgentPromptInput,
   AgentProvider,
   AgentProviderNotice,
@@ -94,6 +97,7 @@ import type {
   ImportProviderSessionContext,
   ResolveAgentDefaultModeInput,
 } from "./agent-sdk-types.js";
+import type { PermissionAdvisor } from "./permission-advisor.js";
 import type { PaseoToolCatalog } from "./tools/types.js";
 import { buildProviderRegistry, type ProviderDefinition } from "./provider-registry.js";
 import { mergeProviderOptions } from "./provider-options.js";
@@ -20020,7 +20024,7 @@ describe("tool policy", () => {
 
   type ScriptedRequest = Pick<AgentPermissionRequest, "kind" | "name" | "mcp">;
 
-  function createPermissionPromptHarness() {
+  function createPermissionPromptHarness(options?: { permissionAdvisor?: PermissionAdvisor }) {
     const workdir = mkdtempSync(join(tmpdir(), "agent-manager-tool-policy-"));
     const storage = new AgentStorage(join(workdir, "agents"), logger);
     const sessions = new Map<string, ScriptedPermissionSession>();
@@ -20057,6 +20061,18 @@ describe("tool policy", () => {
 
       override getPendingPermissions(): AgentPermissionRequest[] {
         return Array.from(this.pending.values(), (entry) => entry.request);
+      }
+
+      replacePendingRequestForRefresh(
+        requestId: string,
+        update: Partial<AgentPermissionRequest>,
+      ): void {
+        const entry = this.pending.get(requestId);
+        if (!entry) {
+          throw new Error(`No pending permission '${requestId}'`);
+        }
+        const request = { ...entry.request, ...update, id: requestId, provider: this.provider };
+        this.pending.set(requestId, { request, resolve: entry.resolve });
       }
 
       override async respondToPermission(
@@ -20129,6 +20145,7 @@ describe("tool policy", () => {
       onAgentAttention: ({ agentId, reason }) => {
         attentionReasons.push({ agentId, reason });
       },
+      ...(options?.permissionAdvisor ? { permissionAdvisor: options.permissionAdvisor } : {}),
     });
 
     async function createAgent(
@@ -20191,6 +20208,7 @@ describe("tool policy", () => {
         pendingAtOpen.push(request);
       },
       responses: (agentId: string) => sessions.get(agentId)?.receivedResponses,
+      session: (agentId: string) => sessions.get(agentId),
       async cleanup() {
         await manager.flush();
         await storage.flush();
@@ -20200,6 +20218,19 @@ describe("tool policy", () => {
   }
 
   const unseen = { permissionEvents: [], showedPending: false, permissionAttention: [] };
+  const adviceAssessment: AgentPermissionAdviceAssessment = {
+    summary: "Runs a shell command.",
+    touches: ["Bash"],
+    effect: "execute",
+    necessity: "unclear",
+    reversibility: "unknown",
+    taskRelevance: "unclear",
+    productionImpact: "unknown",
+    accessBypass: "no",
+    risk: "medium",
+    recommendation: "review",
+    rationale: "The command can execute arbitrary shell behavior.",
+  };
 
   test.each(["claude", "codex", "opencode", "pi"])(
     "creates a %s agent with both kinds of approval",
@@ -20291,6 +20322,50 @@ describe("tool policy", () => {
     },
   );
 
+  test("advises a tool request already pending when the session opens", async () => {
+    const calls: Parameters<PermissionAdvisor["advise"]>[0][] = [];
+    const permissionAdvisor: PermissionAdvisor = {
+      isEnabled: () => true,
+      advise: async (input) => {
+        calls.push(input);
+        return { fingerprint: "fp", advice: adviceAssessment };
+      },
+    };
+    const h = createPermissionPromptHarness({ permissionAdvisor });
+    try {
+      h.openWithPending(bash);
+
+      const agent = await h.createAgent({ preapproved: [], unmatched: "ask" });
+
+      await vi.waitFor(() => {
+        expect(calls).toHaveLength(1);
+        const pending = h.manager.getAgent(agent.id)?.pendingPermissions.get("restored-0");
+        expect(pending?.advice?.status).toBe("ready");
+      });
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("does not advise a question already pending when the session opens", async () => {
+    const permissionAdvisor: PermissionAdvisor = {
+      isEnabled: () => true,
+      advise: async () => ({ fingerprint: "fp", advice: adviceAssessment }),
+    };
+    const h = createPermissionPromptHarness({ permissionAdvisor });
+    try {
+      h.openWithPending(question);
+
+      const agent = await h.createAgent({ preapproved: [], unmatched: "ask" });
+
+      expect(
+        h.manager.getAgent(agent.id)?.pendingPermissions.get("restored-0")?.advice,
+      ).toBeUndefined();
+    } finally {
+      await h.cleanup();
+    }
+  });
+
   test.each([
     ["a tool permission", bash],
     ["a question", question],
@@ -20361,6 +20436,180 @@ describe("tool policy", () => {
       const prompted = await h.runPrompted(child.id, bash);
 
       expect(prompted.pending).toBe(1);
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("adds asynchronous advisor output to a human tool permission prompt", async () => {
+    const generationStarted = deferred<void>();
+    const finishGeneration = deferred<AgentPermissionAdviceAssessment>();
+    const calls: Parameters<PermissionAdvisor["advise"]>[0][] = [];
+    const permissionAdvisor: PermissionAdvisor = {
+      isEnabled: () => true,
+      advise: (input) => {
+        calls.push(input);
+        generationStarted.resolve();
+        return finishGeneration.promise.then((advice) => ({ fingerprint: "fp", advice }));
+      },
+    };
+    const h = createPermissionPromptHarness({ permissionAdvisor });
+    try {
+      const agent = await h.createAgent();
+      const run = h.manager.runAgent(agent.id, JSON.stringify(bash));
+      const wait = await h.manager.waitForAgentEvent(agent.id, { waitForActive: true });
+      await generationStarted.promise;
+
+      const requestId = wait.permission?.id;
+      expect(requestId).toBeDefined();
+      expect(h.manager.getAgent(agent.id)?.pendingPermissions.get(requestId!)?.advice).toEqual({
+        status: "pending",
+      });
+
+      finishGeneration.resolve(adviceAssessment);
+      await vi.waitFor(() => {
+        const advice = h.manager.getAgent(agent.id)?.pendingPermissions.get(requestId!)?.advice;
+        expect(advice?.status).toBe("ready");
+      });
+
+      const advice = h.manager.getAgent(agent.id)?.pendingPermissions.get(requestId!)?.advice;
+      expect(advice).toMatchObject(adviceAssessment);
+      expect(calls).toHaveLength(1);
+      expect(calls[0]?.target).toMatchObject({ provider: "codex", cwd: agent.cwd });
+      expect(calls[0]?.request.name).toBe("Bash");
+
+      await h.manager.respondToPermission(agent.id, requestId!, { behavior: "allow" });
+      await run;
+    } finally {
+      finishGeneration.resolve(adviceAssessment);
+      await h.cleanup();
+    }
+  });
+
+  test.each([
+    ["preserves", undefined, true],
+    ["drops", { description: "the request changed" }, false],
+  ] as Array<[string, Partial<AgentPermissionRequest> | undefined, boolean]>)(
+    "advisor %s advice across a session state refresh",
+    async (_label, update, shouldPreserve) => {
+      const permissionAdvisor: PermissionAdvisor = {
+        isEnabled: () => true,
+        advise: async () => ({ fingerprint: "fp", advice: adviceAssessment }),
+      };
+      const h = createPermissionPromptHarness({ permissionAdvisor });
+      try {
+        const agent = await h.createAgent();
+        const run = h.manager.runAgent(agent.id, JSON.stringify(bash));
+        const wait = await h.manager.waitForAgentEvent(agent.id, { waitForActive: true });
+        const requestId = wait.permission!.id;
+        await vi.waitFor(() => {
+          expect(
+            h.manager.getAgent(agent.id)?.pendingPermissions.get(requestId)?.advice?.status,
+          ).toBe("ready");
+        });
+
+        if (update) {
+          h.session(agent.id)?.replacePendingRequestForRefresh(requestId, update);
+        } else {
+          h.session(agent.id)?.replacePendingRequestForRefresh(requestId, {});
+        }
+        const refreshable = h.manager as unknown as {
+          refreshSessionState(agent: unknown, options?: { emit?: boolean }): Promise<void>;
+        };
+        await refreshable.refreshSessionState(h.manager.getAgent(agent.id), { emit: false });
+
+        const advice = h.manager.getAgent(agent.id)?.pendingPermissions.get(requestId)?.advice;
+        if (shouldPreserve) {
+          expect(advice?.status).toBe("ready");
+        } else {
+          expect(advice).toBeUndefined();
+        }
+
+        await h.manager.respondToPermission(agent.id, requestId, { behavior: "allow" });
+        await run;
+      } finally {
+        await h.cleanup();
+      }
+    },
+  );
+
+  test("advisor failure removes pending advice without affecting the approval", async () => {
+    const permissionAdvisor: PermissionAdvisor = {
+      isEnabled: () => true,
+      advise: async () => {
+        throw new Error("model unavailable");
+      },
+    };
+    const h = createPermissionPromptHarness({ permissionAdvisor });
+    try {
+      const agent = await h.createAgent();
+      const run = h.manager.runAgent(agent.id, JSON.stringify(bash));
+      const wait = await h.manager.waitForAgentEvent(agent.id, { waitForActive: true });
+      const requestId = wait.permission!.id;
+
+      expect(h.manager.getAgent(agent.id)?.pendingPermissions.get(requestId)?.advice).toEqual({
+        status: "pending",
+      });
+      await vi.waitFor(() => {
+        expect(
+          h.manager.getAgent(agent.id)?.pendingPermissions.get(requestId)?.advice,
+        ).toBeUndefined();
+      });
+
+      await h.manager.respondToPermission(agent.id, requestId, { behavior: "allow" });
+      await run;
+    } finally {
+      await h.cleanup();
+    }
+  });
+
+  test("cancels advisor generation when the person answers first", async () => {
+    const generationStarted = deferred<void>();
+    const finishGeneration = deferred<AgentPermissionAdviceAssessment>();
+    let generationSignal: AbortSignal | undefined;
+    const permissionAdvisor: PermissionAdvisor = {
+      isEnabled: () => true,
+      advise: (input) => {
+        generationSignal = input.signal;
+        generationStarted.resolve();
+        return finishGeneration.promise.then((advice) => ({ fingerprint: "fp", advice }));
+      },
+    };
+    const h = createPermissionPromptHarness({ permissionAdvisor });
+    try {
+      const agent = await h.createAgent();
+      const run = h.manager.runAgent(agent.id, JSON.stringify(bash));
+      const wait = await h.manager.waitForAgentEvent(agent.id, { waitForActive: true });
+      await generationStarted.promise;
+
+      await h.manager.respondToPermission(agent.id, wait.permission!.id, { behavior: "allow" });
+
+      expect(generationSignal?.aborted).toBe(true);
+      finishGeneration.resolve(adviceAssessment);
+      await run;
+    } finally {
+      finishGeneration.resolve(adviceAssessment);
+      await h.cleanup();
+    }
+  });
+
+  test("does not advise a permission the tool policy answers before it becomes pending", async () => {
+    const calls: Parameters<PermissionAdvisor["advise"]>[0][] = [];
+    const permissionAdvisor: PermissionAdvisor = {
+      isEnabled: () => true,
+      advise: async (input) => {
+        calls.push(input);
+        return { fingerprint: "fp", advice: adviceAssessment };
+      },
+    };
+    const h = createPermissionPromptHarness({ permissionAdvisor });
+    try {
+      const agent = await h.createAgent({ preapproved: [bash] });
+
+      const run = await h.runAnswered(agent.id, bash);
+
+      expect(run.outcome).toBe("allow");
+      expect(calls).toEqual([]);
     } finally {
       await h.cleanup();
     }

@@ -130,6 +130,11 @@ import { createSpeechSettingsOwner } from "./speech/speech-settings.js";
 import { AgentManager } from "./agent/agent-manager.js";
 import { AgentProjector } from "./agent/agent-projections.js";
 import {
+  createPermissionAdvisor,
+  PermissionAdvisorDisabledError,
+  type PermissionAdvisor,
+} from "./agent/permission-advisor.js";
+import {
   createStoredAgentTimeline,
   timelineSchema,
   type AgentTimeline,
@@ -465,6 +470,15 @@ export interface PaseoDaemonConfig {
     }>;
     instructions?: string;
   };
+  permissionAdvisor?: {
+    enabled?: boolean;
+    providers?: Array<{
+      provider: string;
+      model?: string;
+      thinkingOptionId?: string;
+    }>;
+    timeoutMs?: number;
+  };
   providerOverrides?: Record<string, ProviderOverride>;
   log?: PersistedConfig["log"];
   onLifecycleIntent?: (intent: DaemonLifecycleIntent) => void;
@@ -577,6 +591,20 @@ function createInitialMetadataGenerationConfig(
   };
 }
 
+function createInitialPermissionAdvisorConfig(
+  config: ResolvedDaemonSettings,
+): MutableDaemonConfig["permissionAdvisor"] {
+  return {
+    enabled: config.permissionAdvisor?.enabled === true,
+    ...(config.permissionAdvisor?.providers
+      ? { providers: config.permissionAdvisor.providers }
+      : {}),
+    ...(config.permissionAdvisor?.timeoutMs !== undefined
+      ? { timeoutMs: config.permissionAdvisor.timeoutMs }
+      : {}),
+  };
+}
+
 function resolveReloadEnv(config: PaseoDaemonConfig): NodeJS.ProcessEnv {
   return config.configReload?.env ?? process.env;
 }
@@ -618,6 +646,7 @@ function createInitialMutableDaemonConfig(config: ResolvedDaemonSettings): Mutab
     browserTools: { enabled: tools.groups.browser },
     providers,
     metadataGeneration: createInitialMetadataGenerationConfig(config),
+    permissionAdvisor: createInitialPermissionAdvisorConfig(config),
     autoArchiveAfterMerge: config.autoArchiveAfterMerge ?? false,
     enableTerminalAgentHooks: config.enableTerminalAgentHooks ?? false,
     idleRuntimeCleanup: config.idleRuntimeCleanup !== false,
@@ -1273,6 +1302,16 @@ async function assemblePaseoDaemon({
   const hasActiveVoiceTools = (agentId: string): boolean =>
     wsServer?.resolveVoiceCallerContext(agentId)?.enableVoiceTools === true;
   const initialAgentManagerState = providerSnapshotManager.getAgentManagerProviderState();
+  let permissionAdvisor: PermissionAdvisor | null = null;
+  const lazyPermissionAdvisor: PermissionAdvisor = {
+    isEnabled: () => permissionAdvisor?.isEnabled() ?? false,
+    advise: (input) => {
+      if (!permissionAdvisor) {
+        throw new PermissionAdvisorDisabledError();
+      }
+      return permissionAdvisor.advise(input);
+    },
+  };
   const agentManager = new AgentManager({
     pluginLifecycle: pluginRuntime,
     pluginSessions: pluginRuntime,
@@ -1297,6 +1336,13 @@ async function assemblePaseoDaemon({
         createRealpathAwarePathMatcher(workspace.cwd)(cwd)
       );
     },
+    permissionAdvisor: lazyPermissionAdvisor,
+    logger,
+  });
+  permissionAdvisor = createPermissionAdvisor({
+    manager: agentManager,
+    providerSnapshotManager,
+    readDaemonConfig: () => daemonConfigStore.get(),
     logger,
   });
   const agentProjector = new AgentProjector({

@@ -43,6 +43,7 @@ function reloadableConfig(
     browserTools: { enabled: daemon.browserTools?.enabled ?? false },
     providers: (agents.providers ?? {}) as MutableDaemonConfig["providers"],
     metadataGeneration: { providers: agents.metadataGeneration?.providers ?? [] },
+    ...(agents.permissionAdvisor ? { permissionAdvisor: agents.permissionAdvisor } : {}),
     autoArchiveAfterMerge: daemon.autoArchiveAfterMerge ?? false,
     enableTerminalAgentHooks: daemon.enableTerminalAgentHooks ?? false,
     idleRuntimeCleanup: agents.idleRuntimeCleanup !== false,
@@ -1119,6 +1120,99 @@ describe("DaemonConfigStore", () => {
     expect(persisted.agents?.metadataGeneration).toEqual({
       providers: [{ provider: "claude", model: "haiku" }],
     });
+  });
+
+  test("patch persists permission advisor settings", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+
+    const store = new DaemonConfigStore(
+      paseoHome,
+      {
+        mcp: { injectIntoAgents: false },
+        browserTools: { enabled: false },
+        providers: {},
+        metadataGeneration: { providers: [] },
+        autoArchiveAfterMerge: false,
+        enableTerminalAgentHooks: false,
+        appendSystemPrompt: "",
+      },
+      undefined,
+    );
+
+    const next = await store.patch({
+      permissionAdvisor: {
+        enabled: true,
+        timeoutMs: 5_000,
+        providers: [{ provider: "claude", model: "haiku" }],
+      },
+    });
+
+    expect(next.permissionAdvisor).toEqual({
+      enabled: true,
+      timeoutMs: 5_000,
+      providers: [{ provider: "claude", model: "haiku" }],
+    });
+    const persisted = loadPersistedConfig(paseoHome);
+    expect(persisted.agents?.permissionAdvisor).toEqual({
+      enabled: true,
+      timeoutMs: 5_000,
+      providers: [{ provider: "claude", model: "haiku" }],
+    });
+  });
+
+  test("provider removal also removes that provider from permission advisor fallbacks", async () => {
+    const paseoHome = mkdtempSync(path.join(tmpdir(), "paseo-daemon-config-store-"));
+    tempDirs.push(paseoHome);
+
+    writeFileSync(
+      path.join(paseoHome, "config.json"),
+      `${JSON.stringify(
+        {
+          version: 1,
+          agents: {
+            permissionAdvisor: {
+              enabled: true,
+              providers: [
+                { provider: "gemini", model: "flash" },
+                { provider: "claude", model: "haiku" },
+              ],
+            },
+          },
+        },
+        null,
+        2,
+      )}\n`,
+    );
+
+    const store = new DaemonConfigStore(
+      paseoHome,
+      {
+        mcp: { injectIntoAgents: false },
+        browserTools: { enabled: false },
+        providers: {},
+        metadataGeneration: { providers: [] },
+        permissionAdvisor: {
+          enabled: true,
+          providers: [
+            { provider: "gemini", model: "flash" },
+            { provider: "claude", model: "haiku" },
+          ],
+        },
+        autoArchiveAfterMerge: false,
+        enableTerminalAgentHooks: false,
+        appendSystemPrompt: "",
+      },
+      undefined,
+    );
+
+    const next = await store.patch({ removeProviders: ["gemini"] });
+
+    expect(next.permissionAdvisor?.providers).toEqual([{ provider: "claude", model: "haiku" }]);
+    const persisted = loadPersistedConfig(paseoHome);
+    expect(persisted.agents?.permissionAdvisor?.providers).toEqual([
+      { provider: "claude", model: "haiku" },
+    ]);
   });
 
   test("patch persists provider removal when in-memory config is already clean", async () => {

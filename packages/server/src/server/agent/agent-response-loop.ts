@@ -57,6 +57,13 @@ export class StructuredAgentTimeoutError extends Error {
   }
 }
 
+export class StructuredAgentAbortError extends Error {
+  constructor() {
+    super("Structured generation was canceled");
+    this.name = "StructuredAgentAbortError";
+  }
+}
+
 export class StructuredAgentFallbackError extends Error {
   readonly attempts: StructuredGenerationAttempt[];
 
@@ -102,6 +109,7 @@ export interface StructuredAgentGenerationOptions<T> {
   maxRetries?: number;
   schemaName?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
 }
 
 export interface StructuredAgentGenerationWithFallbackOptions<T> {
@@ -118,6 +126,7 @@ export interface StructuredAgentGenerationWithFallbackOptions<T> {
   maxRetries?: number;
   schemaName?: string;
   timeoutMs?: number;
+  signal?: AbortSignal;
   logger?: StructuredGenerationLogger;
   runner?: <TResult>(options: StructuredAgentGenerationOptions<TResult>) => Promise<TResult>;
 }
@@ -382,16 +391,24 @@ export async function generateStructuredAgentResponse<T>(
   const { manager, agentConfig, agentId, persistSession, prompt, schema, maxRetries, schemaName } =
     options;
   const timeoutMs = options.timeoutMs ?? DEFAULT_STRUCTURED_GENERATION_TIMEOUT_MS;
+  const signal = options.signal;
+  if (signal?.aborted) {
+    throw new StructuredAgentAbortError();
+  }
   const agent = await manager.createAgent(agentConfig, agentId, {
     persistSession,
     workspaceId: undefined,
   });
   let timer: ReturnType<typeof setTimeout> | undefined;
   let timedOut = false;
+  let onAbort: (() => void) | undefined;
   try {
     const caller: AgentCaller = async (nextPrompt) => {
       if (timedOut) {
         throw new StructuredAgentTimeoutError(timeoutMs);
+      }
+      if (signal?.aborted) {
+        throw new StructuredAgentAbortError();
       }
       const result = await manager.runAgent(agent.id, nextPrompt);
       if (typeof result.finalText === "string" && result.finalText.length > 0) {
@@ -416,10 +433,17 @@ export async function generateStructuredAgentResponse<T>(
           timedOut = true;
           reject(new StructuredAgentTimeoutError(timeoutMs));
         }, timeoutMs);
+        if (signal) {
+          onAbort = () => reject(new StructuredAgentAbortError());
+          signal.addEventListener("abort", onAbort, { once: true });
+        }
       }),
     ]);
   } finally {
     clearTimeout(timer);
+    if (signal && onAbort) {
+      signal.removeEventListener("abort", onAbort);
+    }
     try {
       await manager.closeAgent(agent.id);
     } catch {
@@ -451,10 +475,14 @@ export async function generateStructuredAgentResponseWithFallback<T>(
     maxRetries,
     schemaName,
     timeoutMs,
+    signal,
     logger,
     runner,
   } = options;
 
+  if (signal?.aborted) {
+    throw new StructuredAgentAbortError();
+  }
   if (providers.length === 0) {
     throw new StructuredAgentFallbackError([]);
   }
@@ -483,6 +511,9 @@ export async function generateStructuredAgentResponseWithFallback<T>(
   };
 
   for (const candidate of providers) {
+    if (signal?.aborted) {
+      throw new StructuredAgentAbortError();
+    }
     if (deadline - Date.now() <= 0) {
       recordDeadlineSkip(candidate, false);
       continue;
@@ -519,6 +550,7 @@ export async function generateStructuredAgentResponseWithFallback<T>(
         schemaName,
         persistSession,
         timeoutMs: remainingMs,
+        signal,
         agentConfig: {
           ...agentConfigOverrides,
           provider: candidate.provider,
@@ -540,6 +572,9 @@ export async function generateStructuredAgentResponseWithFallback<T>(
       }
       return result;
     } catch (error) {
+      if (signal?.aborted) {
+        throw new StructuredAgentAbortError();
+      }
       attempts.push({
         provider: candidate.provider,
         model: candidate.model ?? null,

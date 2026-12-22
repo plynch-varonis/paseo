@@ -131,6 +131,8 @@ Paseo uses small background model calls to generate short text artifacts separat
 - **Commit messages:** concise messages drafted for staged or pending changes.
 - **Pull request title and body:** drafted from the diff when opening a pull request.
 
+[Permission advisor](/docs/permission-advisor) uses the same model-selection waterfall when it assesses tool approval prompts. It is configured separately and is off by default.
+
 ### Model selection
 
 Paseo supports **Automatic** (default) and **Manual** modes. Configure them in **Settings → Host → Workspaces** or under `agents.metadataGeneration.providers` in `config.json`. Changes apply live on `paseo reload`.

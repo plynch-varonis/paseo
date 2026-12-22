@@ -129,6 +129,8 @@ Paseo 会通过轻量的后台模型调用，独立于当前 Agent 会话生成�
 - **提交信息**：为待提交改动生成的简洁提交说明。
 - **PR 标题与正文**：打开 PR 时根据 diff 起草的标题与描述。
 
+[权限顾问](/docs/permission-advisor)评估工具审批提示时也使用相同的模型选择瀑布。它单独配置，默认关闭。
+
 ### 模型选择 {#model-selection}
 
 Paseo 支持 **自动**（默认）与 **手动** 两种模式，可在 **设置 → 主机 → 工作区** 或 `config.json` 的 `agents.metadataGeneration.providers` 中配置。更改会在运行 `paseo reload` 时实时生效。

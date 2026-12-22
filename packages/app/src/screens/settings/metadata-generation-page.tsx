@@ -16,6 +16,7 @@ import { Button } from "@/components/ui/button";
 import { FormTextInput } from "@/components/ui/form-field";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { SegmentedControl } from "@/components/ui/segmented-control";
+import { Switch } from "@/components/ui/switch";
 import { useDaemonConfig } from "@/hooks/use-daemon-config";
 import { useProvidersSnapshot } from "@/hooks/use-providers-snapshot";
 import { buildSelectableProviderSelectorProviders } from "@/provider-selection/provider-selection";
@@ -23,6 +24,7 @@ import { useHostFeature } from "@/runtime/host-features";
 import { settingsStyles } from "@/styles/settings";
 
 const METADATA_GENERATION_DOCS_URL = "https://paseo.sh/docs/metadata-generation";
+const PERMISSION_ADVISOR_DOCS_URL = "https://paseo.sh/docs/permission-advisor";
 type SelectionMode = "automatic" | "preferred";
 
 function MetadataInstructionsSheet({
@@ -290,13 +292,66 @@ function MetadataModelSelectionRows({
   );
 }
 
+function PermissionAdvisorRow({
+  enabled,
+  patchConfig,
+}: {
+  enabled: boolean;
+  patchConfig: (patch: MutableDaemonConfigPatch) => Promise<unknown>;
+}) {
+  const { t } = useTranslation();
+  const [isSaving, setIsSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+
+  const handleValueChange = useCallback(
+    (nextEnabled: boolean) => {
+      setIsSaving(true);
+      setError(null);
+      void patchConfig({ permissionAdvisor: { enabled: nextEnabled } })
+        .then((updated) => {
+          if (!updated) {
+            throw new Error(t("workspace.terminal.hostDisconnected"));
+          }
+        })
+        .catch((patchError) => {
+          setError(patchError instanceof Error ? patchError.message : String(patchError));
+        })
+        .finally(() => setIsSaving(false));
+    },
+    [patchConfig, t],
+  );
+
+  return (
+    <SettingsRow
+      label={t("settings.metadataGeneration.permissionAdvisor.enable")}
+      hint={t("settings.metadataGeneration.permissionAdvisor.enableHint")}
+      error={error ?? undefined}
+      testID="permission-advisor-row"
+    >
+      <Switch
+        value={enabled}
+        onValueChange={handleValueChange}
+        disabled={isSaving}
+        accessibilityLabel={t("settings.metadataGeneration.permissionAdvisor.enable")}
+        testID="permission-advisor-switch"
+      />
+    </SettingsRow>
+  );
+}
+
 export function MetadataGenerationPage({ serverId }: { serverId: string }) {
   const { t } = useTranslation();
   const { config, isLoading: isConfigLoading, patchConfig } = useDaemonConfig(serverId);
   // COMPAT(metadataGenerationInstructions): added in v0.18.0, remove gate after 2027-06-01.
   const supportsInstructions = useHostFeature(serverId, "metadataGenerationInstructions");
+  // COMPAT(permissionAdvisor): added after v0.21.5, remove gate after 2027-06-21.
+  const supportsPermissionAdvisor = useHostFeature(serverId, "permissionAdvisor");
   const docsLink = useMemo(
     () => ({ href: METADATA_GENERATION_DOCS_URL, label: t("settings.metadataGeneration.docs") }),
+    [t],
+  );
+  const permissionAdvisorDocsLink = useMemo(
+    () => ({ href: PERMISSION_ADVISOR_DOCS_URL, label: t("settings.metadataGeneration.docs") }),
     [t],
   );
 
@@ -309,27 +364,45 @@ export function MetadataGenerationPage({ serverId }: { serverId: string }) {
   }
 
   return (
-    <SettingsSection
-      title={t("settings.metadataGeneration.title")}
-      info={t("settings.metadataGeneration.description")}
-      link={docsLink}
-      testID="metadata-generation-settings"
-    >
-      <SettingsCard>
-        <MetadataModelSelectionRows
-          serverId={serverId}
-          configuredProviders={config.metadataGeneration.providers}
-          patchConfig={patchConfig}
-        />
-        {supportsInstructions ? (
-          <MetadataInstructionsRow
-            key={serverId}
-            savedInstructions={config.metadataGeneration.instructions ?? ""}
+    <>
+      <SettingsSection
+        title={t("settings.metadataGeneration.title")}
+        info={t("settings.metadataGeneration.description")}
+        link={docsLink}
+        testID="metadata-generation-settings"
+      >
+        <SettingsCard>
+          <MetadataModelSelectionRows
+            serverId={serverId}
+            configuredProviders={config.metadataGeneration.providers}
             patchConfig={patchConfig}
           />
-        ) : null}
-      </SettingsCard>
-    </SettingsSection>
+          {supportsInstructions ? (
+            <MetadataInstructionsRow
+              key={serverId}
+              savedInstructions={config.metadataGeneration.instructions ?? ""}
+              patchConfig={patchConfig}
+            />
+          ) : null}
+        </SettingsCard>
+      </SettingsSection>
+
+      {supportsPermissionAdvisor ? (
+        <SettingsSection
+          title={t("settings.metadataGeneration.permissionAdvisor.title")}
+          info={t("settings.metadataGeneration.permissionAdvisor.description")}
+          link={permissionAdvisorDocsLink}
+          testID="permission-advisor-settings"
+        >
+          <SettingsCard>
+            <PermissionAdvisorRow
+              enabled={config.permissionAdvisor?.enabled === true}
+              patchConfig={patchConfig}
+            />
+          </SettingsCard>
+        </SettingsSection>
+      ) : null}
+    </>
   );
 }
 

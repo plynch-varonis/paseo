@@ -4,6 +4,16 @@ import {
   AGENT_MODE_PERMISSION_TIERS,
   type AgentMetric,
   type AgentModePermissionTier,
+  type AgentPermissionAdviceAccessBypass,
+  type AgentPermissionAdvice,
+  type AgentPermissionAdviceAssessment,
+  type AgentPermissionAdviceEffect,
+  type AgentPermissionAdviceNecessity,
+  type AgentPermissionAdviceProductionImpact,
+  type AgentPermissionAdviceRecommendation,
+  type AgentPermissionAdviceReversibility,
+  type AgentPermissionAdviceRisk,
+  type AgentPermissionAdviceTaskRelevance,
   type AgentOptionControl,
   type AgentOptionSelectControl,
   type AgentOptionToggleControl,
@@ -33,6 +43,16 @@ export { AGENT_MODE_PERMISSION_TIERS };
 export type {
   AgentMetric,
   AgentModePermissionTier,
+  AgentPermissionAdviceAccessBypass,
+  AgentPermissionAdvice,
+  AgentPermissionAdviceAssessment,
+  AgentPermissionAdviceEffect,
+  AgentPermissionAdviceNecessity,
+  AgentPermissionAdviceProductionImpact,
+  AgentPermissionAdviceRecommendation,
+  AgentPermissionAdviceReversibility,
+  AgentPermissionAdviceRisk,
+  AgentPermissionAdviceTaskRelevance,
   AgentOptionControl,
   AgentOptionSelectControl,
   AgentOptionToggleControl,
@@ -620,6 +640,8 @@ export interface AgentPermissionRequest {
   suggestions?: AgentPermissionUpdate[];
   actions?: AgentPermissionAction[];
   metadata?: AgentMetadata;
+  /** Advisory assessment owned by the daemon. It never answers the request by itself. */
+  advice?: AgentPermissionAdvice;
 }
 
 export type AgentPermissionResponse =

@@ -183,6 +183,10 @@ import {
   withRuntimePaseoMcpServer,
 } from "./runtime-mcp-config.js";
 import { resolveCreateAgentTitles } from "./create-agent-title.js";
+import {
+  createPermissionAdviceRequestFingerprint,
+  type PermissionAdvisor,
+} from "./permission-advisor.js";
 import type { PaseoToolCatalogFactory } from "./tools/types.js";
 import { isPaseoToolPolicyEnabled } from "./paseo-tool-policy.js";
 import {
@@ -810,6 +814,7 @@ export interface AgentManagerOptions {
     agentId: string;
     expectedTurnId: string;
   }) => Promise<void>;
+  permissionAdvisor?: PermissionAdvisor;
   logger: Logger;
 }
 
@@ -1661,6 +1666,12 @@ export class AgentManager {
   private logger: Logger;
   private readonly rescueTimeouts: Required<AgentManagerRescueTimeouts>;
   private readonly beforeSteerUnavailableFallback?: AgentManagerOptions["beforeSteerUnavailableFallback"];
+  private readonly permissionAdvisor: PermissionAdvisor | undefined;
+  private readonly permissionAdviceTasks = new Map<
+    string,
+    Map<string, { controller: AbortController; promise: Promise<void> }>
+  >();
+  private readonly permissionAdviceRequestFingerprints = new Map<string, Map<string, string>>();
   private readonly resolveWorkspaceProjectResourceApproval:
     | AgentManagerOptions["resolveWorkspaceProjectResourceApproval"]
     | undefined;
@@ -1689,6 +1700,7 @@ export class AgentManager {
         options.rescueTimeouts?.interruptSessionMs ?? INTERRUPT_SESSION_TIMEOUT_MS,
     };
     this.beforeSteerUnavailableFallback = options.beforeSteerUnavailableFallback;
+    this.permissionAdvisor = options.permissionAdvisor;
     this.agentStreamCoalescer = new AgentStreamCoalescer({
       windowMs: options.agentStreamCoalesceWindowMs ?? AGENT_STREAM_COALESCE_DEFAULT_WINDOW_MS,
       timers: { setTimeout, clearTimeout },
@@ -7015,17 +7027,19 @@ export class AgentManager {
     }
     agent.inFlightPermissionResponses.add(requestId);
     const restoreCaller = this.swapPermissionCaller(agent, requestId, options?.caller);
+    this.cancelPermissionAdviceTask(agentId, requestId);
+    this.clearPendingPermissionAdvice(agent, requestId);
 
     try {
       const result = await agent.session.respondToPermission(requestId, response);
-      agent.pendingPermissions.delete(requestId);
+      this.removePendingPermission(agent, requestId);
 
       try {
         await this.refreshSessionState(agent);
       } catch {
         // Ignore refresh errors - state sync after permission approval is best effort.
       }
-      agent.pendingPermissions.delete(requestId);
+      this.removePendingPermission(agent, requestId);
 
       this.touchUpdatedAt(agent);
       await this.persistAndEmitState(agent);
@@ -8001,6 +8015,9 @@ export class AgentManager {
 
       await this.refreshSessionState(managed, { emit: false });
       const heldRequests = this.holdToolPolicyRequests(managed);
+      for (const request of managed.pendingPermissions.values()) {
+        this.startPermissionAdvice(managed, request);
+      }
       this.assertAgentRegistrationActive(managed);
       managed.lifecycle = "idle";
       // Stamping now over a restored timestamp rewrote the workspace's "last used" in the
@@ -8303,6 +8320,7 @@ export class AgentManager {
     agent: LiveManagedAgent,
     cancelReason: string,
   ): Promise<ManagedAgentClosed> {
+    this.cancelPermissionAdviceTasks(agent.id);
     this.agentStreamCoalescer.flushAndDiscard(agent.id);
     // The flushed output belongs before the closed state.
     await this.timeline.settled({ agentId: agent.id });
@@ -8353,6 +8371,7 @@ export class AgentManager {
       agent.turnCallers.clear();
       agent.permissionCallers.clear();
     }
+    this.cancelPermissionAdviceTasks(agentId);
     this.paseoToolPolicies.delete(agentId);
     this.detachPluginTools(agentId);
     this.mcpTokenRegistry.revoke(agentId);
@@ -8721,8 +8740,25 @@ export class AgentManager {
 
     try {
       const pending = agent.session.getPendingPermissions();
-      agent.pendingPermissions = new Map(pending.map((request) => [request.id, request]));
+      const previous = agent.pendingPermissions;
+      const next = new Map<string, AgentPermissionRequest>();
+      const requestFingerprints = this.permissionAdviceRequestFingerprints.get(agent.id);
+      for (const request of pending) {
+        const prior = previous.get(request.id);
+        const preservesAdvice =
+          prior?.advice !== undefined &&
+          requestFingerprints?.get(request.id) === createPermissionAdviceRequestFingerprint(request);
+        next.set(request.id, preservesAdvice ? { ...request, advice: prior.advice } : request);
+      }
+      for (const requestId of previous.keys()) {
+        if (!next.has(requestId)) {
+          this.cancelPermissionAdviceTask(agent.id, requestId);
+          this.deletePermissionAdviceFingerprint(agent.id, requestId);
+        }
+      }
+      agent.pendingPermissions = next;
     } catch {
+      this.cancelPermissionAdviceTasks(agent.id);
       agent.pendingPermissions.clear();
     }
 
@@ -9359,6 +9395,208 @@ export class AgentManager {
     this.emitState(agent);
   }
 
+  private startPermissionAdvice(agent: ActiveManagedAgent, request: AgentPermissionRequest): void {
+    const advisor = this.permissionAdvisor;
+    if (!advisor?.isEnabled()) {
+      return;
+    }
+    // Hidden agents have nobody who can answer their prompts. In particular, the advisor's own
+    // internal helper agents must never recursively spawn more advisor work.
+    if (agent.internal === true || agent.background === true || request.kind !== "tool") {
+      return;
+    }
+
+    let requestFingerprints = this.permissionAdviceRequestFingerprints.get(agent.id);
+    if (!requestFingerprints) {
+      requestFingerprints = new Map();
+      this.permissionAdviceRequestFingerprints.set(agent.id, requestFingerprints);
+    }
+    requestFingerprints.set(request.id, createPermissionAdviceRequestFingerprint(request));
+
+    let agentTasks = this.permissionAdviceTasks.get(agent.id);
+    if (!agentTasks) {
+      agentTasks = new Map();
+      this.permissionAdviceTasks.set(agent.id, agentTasks);
+    }
+    if (agentTasks.has(request.id)) {
+      return;
+    }
+
+    const controller = new AbortController();
+    agent.pendingPermissions.set(request.id, {
+      ...request,
+      advice: { status: "pending" },
+    });
+
+    const promise = this.runPermissionAdvice({
+      agentId: agent.id,
+      target: {
+        provider: agent.provider,
+        cwd: agent.cwd,
+        title: agent.config.title ?? undefined,
+        model: agent.runtimeInfo?.model ?? agent.config.model ?? null,
+        thinkingOptionId:
+          agent.runtimeInfo?.thinkingOptionId ?? agent.config.thinkingOptionId ?? null,
+        modeId: agent.currentModeId ?? agent.config.modeId ?? null,
+      },
+      request,
+      signal: controller.signal,
+    }).catch((error) => {
+      this.logger.warn(
+        { err: error, agentId: agent.id, requestId: request.id },
+        "Permission advice generation failed unexpectedly",
+      );
+    });
+    const record = { controller, promise };
+    agentTasks.set(request.id, record);
+    void promise.finally(() => {
+      const current = this.permissionAdviceTasks.get(agent.id);
+      if (current?.get(request.id) === record) {
+        current.delete(request.id);
+        if (current.size === 0) {
+          this.permissionAdviceTasks.delete(agent.id);
+        }
+      }
+    });
+    this.trackBackgroundTask(promise);
+  }
+
+  private async runPermissionAdvice(input: {
+    agentId: string;
+    target: {
+      provider: AgentProvider;
+      cwd: string;
+      title?: string;
+      model?: string | null;
+      thinkingOptionId?: string | null;
+      modeId?: string | null;
+    };
+    request: AgentPermissionRequest;
+    signal: AbortSignal;
+  }): Promise<void> {
+    const advisor = this.permissionAdvisor;
+    if (!advisor) {
+      return;
+    }
+
+    try {
+      const recentUserMessages = await this.recentPermissionAdviceUserMessages(input.agentId);
+      if (input.signal.aborted) {
+        return;
+      }
+      const result = await advisor.advise({
+        target: {
+          ...input.target,
+          recentUserMessages,
+        },
+        request: input.request,
+        signal: input.signal,
+      });
+      if (input.signal.aborted) {
+        return;
+      }
+
+      const current = this.agents.get(input.agentId);
+      const pending = current?.pendingPermissions.get(input.request.id);
+      if (!current || !pending) {
+        return;
+      }
+      current.pendingPermissions.set(input.request.id, {
+        ...pending,
+        advice: {
+          status: "ready",
+          generatedAt: new Date().toISOString(),
+          ...result.advice,
+        },
+      });
+      this.emitState(current);
+    } catch (error) {
+      if (input.signal.aborted) {
+        return;
+      }
+      this.logger.warn(
+        {
+          err: error,
+          agentId: input.agentId,
+          requestId: input.request.id,
+          permissionName: input.request.name,
+        },
+        "Permission advice generation failed",
+      );
+      const current = this.agents.get(input.agentId);
+      if (current && this.clearPendingPermissionAdvice(current, input.request.id)) {
+        this.emitState(current);
+      }
+    }
+  }
+
+  private async recentPermissionAdviceUserMessages(agentId: string): Promise<string[]> {
+    try {
+      const result = await this.timeline.readPrompts({ agentId });
+      return result.rows
+        .map((row) => (row.item.type === "user_message" ? row.item.text : ""))
+        .filter((text) => text.length > 0)
+        .slice(-3);
+    } catch {
+      return [];
+    }
+  }
+
+  private clearPendingPermissionAdvice(
+    agent: ActiveManagedAgent,
+    requestId: string,
+  ): boolean {
+    const pending = agent.pendingPermissions.get(requestId);
+    if (pending?.advice?.status !== "pending") {
+      return false;
+    }
+    const { advice: _advice, ...withoutAdvice } = pending;
+    agent.pendingPermissions.set(requestId, withoutAdvice);
+    this.deletePermissionAdviceFingerprint(agent.id, requestId);
+    return true;
+  }
+
+  private deletePermissionAdviceFingerprint(agentId: string, requestId: string): void {
+    const fingerprints = this.permissionAdviceRequestFingerprints.get(agentId);
+    fingerprints?.delete(requestId);
+    if (fingerprints?.size === 0) {
+      this.permissionAdviceRequestFingerprints.delete(agentId);
+    }
+  }
+
+  private removePendingPermission(
+    agent: ActiveManagedAgent,
+    requestId: string,
+  ): void {
+    agent.pendingPermissions.delete(requestId);
+    this.deletePermissionAdviceFingerprint(agent.id, requestId);
+  }
+
+  private cancelPermissionAdviceTask(agentId: string, requestId: string): void {
+    const agentTasks = this.permissionAdviceTasks.get(agentId);
+    const task = agentTasks?.get(requestId);
+    if (!agentTasks || !task) {
+      return;
+    }
+    task.controller.abort();
+    agentTasks.delete(requestId);
+    if (agentTasks.size === 0) {
+      this.permissionAdviceTasks.delete(agentId);
+    }
+  }
+
+  private cancelPermissionAdviceTasks(agentId: string): void {
+    this.permissionAdviceRequestFingerprints.delete(agentId);
+    const agentTasks = this.permissionAdviceTasks.get(agentId);
+    if (!agentTasks) {
+      return;
+    }
+    for (const task of agentTasks.values()) {
+      task.controller.abort();
+    }
+    this.permissionAdviceTasks.delete(agentId);
+  }
+
   private async onStreamPermissionRequested(params: {
     agent: ActiveManagedAgent;
     event: Extract<AgentStreamEvent, { type: "permission_requested" }>;
@@ -9382,6 +9620,9 @@ export class AgentManager {
     this.refreshSessionPersistence(agent);
     if (!hadPendingPermissions && raisesAttention(agent)) {
       this.broadcastAgentAttention(agent, "permission");
+    }
+    if (!options?.fromHistory) {
+      this.startPermissionAdvice(agent, event.request);
     }
     this.emitState(agent);
   }
@@ -9486,7 +9727,7 @@ export class AgentManager {
     const held = Array.from(agent.pendingPermissions.values()).filter(
       (request) => answerFromToolPolicy(agent.config.toolPolicy, request) !== null,
     );
-    for (const request of held) agent.pendingPermissions.delete(request.id);
+    for (const request of held) this.removePendingPermission(agent, request.id);
     return held;
   }
 
@@ -9512,7 +9753,8 @@ export class AgentManager {
     flags: StreamEventFlags;
   }): void {
     const { agent, event, eventTurnId, options, flags } = params;
-    agent.pendingPermissions.delete(event.requestId);
+    this.cancelPermissionAdviceTask(agent.id, event.requestId);
+    this.removePendingPermission(agent, event.requestId);
     this.refreshSessionPersistence(agent);
     if (agent.policyAnsweredPermissions.delete(event.requestId)) {
       agent.permissionCallers.delete(event.requestId);
@@ -9560,7 +9802,8 @@ export class AgentManager {
     message: string,
   ): void {
     for (const [requestId] of agent.pendingPermissions) {
-      agent.pendingPermissions.delete(requestId);
+      this.cancelPermissionAdviceTask(agent.id, requestId);
+      this.removePendingPermission(agent, requestId);
       const caller = this.consumePermissionCaller(agent, requestId);
       if (!options?.fromHistory) {
         this.dispatchStream(

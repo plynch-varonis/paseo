@@ -1,5 +1,6 @@
 import { ChatFind, ChatFindExpansion } from "@/agent-stream/chat-find";
 import { permissionRequestTitle } from "@/agent-stream/permission-title";
+import { PermissionAdviceView } from "@/agent-stream/permission-advice";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import React, {
   forwardRef,
@@ -1874,6 +1875,8 @@ function PermissionRequestCard({
         {!isPlanRequest ? (
           <ToolCallDetailsContent detail={resolvedToolCallDetail} maxHeight={200} />
         ) : null}
+
+        {request.advice ? <PermissionAdviceView advice={request.advice} /> : null}
 
         {footer}
       </View>

@@ -201,6 +201,14 @@ const AgentMetadataGenerationSchema = z
   })
   .strict();
 
+const AgentPermissionAdvisorSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    providers: z.array(StructuredGenerationProviderConfigSchema).optional(),
+    timeoutMs: z.number().int().min(1000).max(30_000).optional(),
+  })
+  .strict();
+
 const BUILTIN_PROVIDER_IDS = ["claude", "codex", "copilot", "opencode", "pi", "omp"] as const;
 
 function isLegacyProviderEntry(value: unknown): boolean {
@@ -454,6 +462,7 @@ export const PersistedConfigSchema = z
         resumePrompt: z.string().optional(),
         catalogRefreshTimeoutMs: z.number().int().positive().max(2_147_483_647).optional(),
         metadataGeneration: AgentMetadataGenerationSchema.optional(),
+        permissionAdvisor: AgentPermissionAdvisorSchema.optional(),
         skills: z
           .object({ selection: ConfigAgentSkillSelectionSchema.optional() })
           .strict()

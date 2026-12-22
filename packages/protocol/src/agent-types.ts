@@ -567,6 +567,40 @@ export interface AgentPermissionAction {
   intent?: "implement" | "implement_resume" | "dismiss";
 }
 
+export type AgentPermissionAdviceEffect = "read" | "write" | "execute" | "network" | "mixed" | "unknown";
+export type AgentPermissionAdviceNecessity = "needed" | "unclear" | "unnecessary";
+export type AgentPermissionAdviceReversibility =
+  | "reversible"
+  | "hard_to_reverse"
+  | "irreversible"
+  | "unknown";
+export type AgentPermissionAdviceTaskRelevance = "on_topic" | "unclear" | "off_topic";
+export type AgentPermissionAdviceProductionImpact = "none" | "possible" | "likely" | "unknown";
+export type AgentPermissionAdviceAccessBypass = "no" | "possible" | "yes" | "unknown";
+export type AgentPermissionAdviceRisk = "low" | "medium" | "high";
+export type AgentPermissionAdviceRecommendation = "allow" | "review" | "deny";
+
+export interface AgentPermissionAdviceAssessment {
+  summary: string;
+  touches: string[];
+  effect: AgentPermissionAdviceEffect;
+  necessity: AgentPermissionAdviceNecessity;
+  reversibility: AgentPermissionAdviceReversibility;
+  taskRelevance: AgentPermissionAdviceTaskRelevance;
+  productionImpact: AgentPermissionAdviceProductionImpact;
+  accessBypass: AgentPermissionAdviceAccessBypass;
+  risk: AgentPermissionAdviceRisk;
+  recommendation: AgentPermissionAdviceRecommendation;
+  rationale: string;
+}
+
+// Keep this union at pending/ready: advice is an optional enhancement nested inside the
+// approval payload, so an unknown future status could hide the approval itself in older clients.
+// Generation failure is represented by omitting advice, never by another status.
+export type AgentPermissionAdvice =
+  | { status: "pending" }
+  | ({ status: "ready"; generatedAt: string } & AgentPermissionAdviceAssessment);
+
 export interface AgentPermissionRequest {
   id: string;
   provider: AgentProvider;
@@ -581,6 +615,8 @@ export interface AgentPermissionRequest {
   suggestions?: AgentPermissionUpdate[];
   actions?: AgentPermissionAction[];
   metadata?: AgentMetadata;
+  /** Advisory assessment owned by the daemon. It never answers the request by itself. */
+  advice?: AgentPermissionAdvice;
 }
 
 export type AgentPermissionResponse =

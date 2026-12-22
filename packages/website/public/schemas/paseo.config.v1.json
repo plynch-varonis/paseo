@@ -689,6 +689,42 @@
           },
           "additionalProperties": false
         },
+        "permissionAdvisor": {
+          "type": "object",
+          "properties": {
+            "enabled": {
+              "type": "boolean"
+            },
+            "providers": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "properties": {
+                  "provider": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "model": {
+                    "type": "string",
+                    "minLength": 1
+                  },
+                  "thinkingOptionId": {
+                    "type": "string",
+                    "minLength": 1
+                  }
+                },
+                "required": ["provider"],
+                "additionalProperties": false
+              }
+            },
+            "timeoutMs": {
+              "type": "integer",
+              "minimum": 1000,
+              "maximum": 30000
+            }
+          },
+          "additionalProperties": false
+        },
         "skills": {
           "type": "object",
           "properties": {

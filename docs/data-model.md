@@ -327,6 +327,11 @@ snapshot so a mixed edit can apply its live subset and still name the paths that
     metadataGeneration: {
       providers: [{ provider, model?, thinkingOptionId? }],
       instructions?: string
+    },
+    permissionAdvisor: {
+      enabled: boolean,
+      providers?: [{ provider, model?, thinkingOptionId? }],
+      timeoutMs?: number
     }
   },
   pluginsEnabled: boolean,
@@ -408,6 +413,8 @@ session is created, resumed, imported, or reloaded, so configuration changes aff
 session rather than an already-running one.
 
 `agents.metadataGeneration.providers` selects the models for daemon-side metadata tasks: commit messages, PR text, branch names, and generated titles. An empty list is Automatic; a non-empty list is Manual and only those models are tried. `agents.metadataGeneration.instructions` adds host-wide guidance to every metadata generation prompt alongside the built-in or per-project style. See [public-docs/configuration.md](../public-docs/configuration.md#model-selection).
+
+`agents.permissionAdvisor` configures advisory assessments shown on human tool approval prompts. Its advice is runtime-only and is never sufficient to answer the request. Omitting `providers` inherits the metadata-generation list; an empty list means Automatic. See [public-docs/permission-advisor.md](../public-docs/permission-advisor.md).
 
 ### Git process limits
 

@@ -223,3 +223,63 @@ describe("MCP tool identity on the wire", () => {
     expect(request).toMatchObject({ mcp });
   });
 });
+
+describe("permission advice on the wire", () => {
+  const baseRequest = {
+    id: "permission-1",
+    provider: "claude",
+    name: "shell",
+    kind: "tool",
+  };
+
+  it("accepts pending and ready daemon-owned advice", () => {
+    const pending = AgentPermissionRequestPayloadSchema.parse({
+      ...baseRequest,
+      advice: { status: "pending" },
+    });
+    const ready = AgentPermissionRequestPayloadSchema.parse({
+      ...baseRequest,
+      advice: {
+        status: "ready",
+        generatedAt: "2026-12-21T00:00:00.000Z",
+        summary: "Runs a shell command.",
+        touches: ["shell"],
+        effect: "execute",
+        necessity: "unclear",
+        reversibility: "unknown",
+        taskRelevance: "unclear",
+        productionImpact: "unknown",
+        accessBypass: "no",
+        risk: "medium",
+        recommendation: "review",
+        rationale: "The command can execute arbitrary behavior.",
+      },
+    });
+
+    expect(pending.advice).toEqual({ status: "pending" });
+    expect(ready.advice).toMatchObject({ status: "ready", recommendation: "review" });
+  });
+
+  it("rejects malformed advice instead of widening provider-owned permission data", () => {
+    const parsed = AgentPermissionRequestPayloadSchema.safeParse({
+      ...baseRequest,
+      advice: {
+        status: "ready",
+        generatedAt: "2026-12-21T00:00:00.000Z",
+        summary: "Runs a shell command.",
+        touches: ["shell"],
+        effect: "execute",
+        necessity: "unclear",
+        reversibility: "unknown",
+        taskRelevance: "unclear",
+        productionImpact: "unknown",
+        accessBypass: "no",
+        risk: "extreme",
+        recommendation: "review",
+        rationale: "The command can execute arbitrary behavior.",
+      },
+    });
+
+    expect(parsed.success).toBe(false);
+  });
+});

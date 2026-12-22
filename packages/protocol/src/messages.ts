@@ -321,6 +321,23 @@ const MutableMetadataGenerationConfigPatchSchema = z
   })
   .passthrough();
 
+// COMPAT(permissionAdvisor): added after v0.21.5, keep optional while older clients and daemons omit it.
+const MutablePermissionAdvisorConfigSchema = z
+  .object({
+    enabled: z.boolean().default(false),
+    providers: z.array(MutableStructuredGenerationProviderSchema).optional(),
+    timeoutMs: z.number().int().min(1000).max(30_000).optional(),
+  })
+  .passthrough();
+
+const MutablePermissionAdvisorConfigPatchSchema = z
+  .object({
+    enabled: z.boolean().optional(),
+    providers: z.array(MutableStructuredGenerationProviderSchema).optional(),
+    timeoutMs: z.number().int().min(1000).max(30_000).optional(),
+  })
+  .passthrough();
+
 const MutableBrowserToolsConfigSchema = z
   .object({
     enabled: z.boolean().default(false),
@@ -404,6 +421,7 @@ export const MutableDaemonConfigSchema = z
     browserTools: MutableBrowserToolsConfigSchema.default({ enabled: false }),
     providers: z.record(z.string(), MutableDaemonProviderConfigSchema).default({}),
     metadataGeneration: MutableMetadataGenerationConfigSchema.default({ providers: [] }),
+    permissionAdvisor: MutablePermissionAdvisorConfigSchema.optional(),
     autoArchiveAfterMerge: z.boolean().default(false),
     enableTerminalAgentHooks: z.boolean().default(false),
     // COMPAT(idleRuntimeCleanupSetting): added in v0.13.0, keep optional while old daemons are supported.
@@ -437,6 +455,7 @@ export const MutableDaemonConfigPatchSchema = z
     providers: MutableDaemonProviderPatchMapSchema.optional(),
     removeProviders: z.array(z.string().min(1)).optional(),
     metadataGeneration: MutableMetadataGenerationConfigPatchSchema.optional(),
+    permissionAdvisor: MutablePermissionAdvisorConfigPatchSchema.optional(),
     autoArchiveAfterMerge: z.boolean().optional(),
     enableTerminalAgentHooks: z.boolean().optional(),
     idleRuntimeCleanup: z.boolean().optional(),
@@ -459,6 +478,7 @@ import type {
   AgentMetric,
   AgentModelDefinition,
   AgentMode,
+  AgentPermissionAdvice,
   AgentPermissionRequest,
   AgentPermissionResponse,
   AgentPersistenceHandle,
@@ -748,6 +768,29 @@ const McpToolIdentitySchema = z.object({
   tool: z.string(),
 });
 
+export const AgentPermissionAdviceAssessmentSchema = z.object({
+  summary: z.string(),
+  touches: z.array(z.string()),
+  effect: z.enum(["read", "write", "execute", "network", "mixed", "unknown"]),
+  necessity: z.enum(["needed", "unclear", "unnecessary"]),
+  reversibility: z.enum(["reversible", "hard_to_reverse", "irreversible", "unknown"]),
+  taskRelevance: z.enum(["on_topic", "unclear", "off_topic"]),
+  productionImpact: z.enum(["none", "possible", "likely", "unknown"]),
+  accessBypass: z.enum(["no", "possible", "yes", "unknown"]),
+  risk: z.enum(["low", "medium", "high"]),
+  recommendation: z.enum(["allow", "review", "deny"]),
+  rationale: z.string(),
+});
+
+const AgentPermissionAdvicePayloadSchema: z.ZodType<AgentPermissionAdvice, unknown> =
+  z.discriminatedUnion("status", [
+    z.object({ status: z.literal("pending") }),
+    AgentPermissionAdviceAssessmentSchema.extend({
+      status: z.literal("ready"),
+      generatedAt: z.string(),
+    }),
+  ]);
+
 export const AgentPermissionRequestPayloadSchema: z.ZodType<AgentPermissionRequest, unknown> =
   z.object({
     id: z.string(),
@@ -762,6 +805,7 @@ export const AgentPermissionRequestPayloadSchema: z.ZodType<AgentPermissionReque
     suggestions: z.array(AgentPermissionUpdateSchema).optional(),
     actions: z.array(AgentPermissionActionSchema).optional(),
     metadata: z.record(z.string(), z.unknown()).optional(),
+    advice: AgentPermissionAdvicePayloadSchema.optional(),
   });
 
 const UnknownValueSchema = z.union([
@@ -4852,6 +4896,8 @@ export const ServerInfoStatusPayloadSchema = z
         resumeOnStartupSetting: z.boolean().optional(),
         // COMPAT(metadataGenerationInstructions): added in v0.18.0, remove gate after 2027-06-01.
         metadataGenerationInstructions: z.boolean().optional(),
+        // COMPAT(permissionAdvisor): added after v0.21.5, remove gate after 2027-06-21.
+        permissionAdvisor: z.boolean().optional(),
         // COMPAT(terminalRestoreModes): added in v0.1.81, remove gate after 2026-11-23.
         "terminal-restore-modes": z.boolean().optional(),
         // COMPAT(terminalInputModeReplay): added in v0.2.6, remove gate after 2027-02-02.

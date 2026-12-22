@@ -49,6 +49,7 @@ interface SupportedMutableConfigPatch {
   providers?: MutableDaemonConfig["providers"];
   removeProviders?: string[];
   metadataGeneration?: Partial<MutableDaemonConfig["metadataGeneration"]>;
+  permissionAdvisor?: Partial<NonNullable<MutableDaemonConfig["permissionAdvisor"]>>;
   autoArchiveAfterMerge?: boolean;
   enableTerminalAgentHooks?: boolean;
   idleRuntimeCleanup?: boolean;
@@ -170,6 +171,30 @@ function omitMetadataGenerationProvidersFromConfig<
     ...config,
     metadataGeneration: {
       ...config.metadataGeneration,
+      providers: nextProviders,
+    },
+  } as T;
+}
+
+function omitPermissionAdvisorProvidersFromConfig<
+  T extends { permissionAdvisor?: { providers?: Array<{ provider?: unknown }> } },
+>(config: T, providers: readonly string[]): T {
+  if (providers.length === 0 || !config.permissionAdvisor?.providers) {
+    return config;
+  }
+
+  const removedProviderIds = new Set(providers);
+  const nextProviders = config.permissionAdvisor.providers.filter((entry) => {
+    return typeof entry.provider !== "string" || !removedProviderIds.has(entry.provider);
+  });
+  if (nextProviders.length === config.permissionAdvisor.providers.length) {
+    return config;
+  }
+
+  return {
+    ...config,
+    permissionAdvisor: {
+      ...config.permissionAdvisor,
       providers: nextProviders,
     },
   } as T;
@@ -326,6 +351,7 @@ const RELOADABLE_PATHS = [
   "agents.providers",
   "agents.catalogRefreshTimeoutMs",
   "agents.metadataGeneration",
+  "agents.permissionAdvisor",
   "agents.skills.selection",
   "pluginsEnabled",
 ] as const;
@@ -359,6 +385,7 @@ const PERSISTED_TO_MUTABLE_PATH = new Map<string, string>([
   ["agents.providers", "providers"],
   ["agents.catalogRefreshTimeoutMs", "catalogRefreshTimeoutMs"],
   ["agents.metadataGeneration", "metadataGeneration"],
+  ["agents.permissionAdvisor", "permissionAdvisor"],
   ["agents.skills.selection", "skills.selection"],
   ["pluginsEnabled", "pluginsEnabled"],
 ]);
@@ -433,6 +460,21 @@ function pickMetadataGenerationPatch(
       : {}),
   };
   return Object.keys(picked).length > 0 ? { metadataGeneration: picked } : {};
+}
+
+function pickPermissionAdvisorPatch(
+  permissionAdvisor: MutableDaemonConfigPatch["permissionAdvisor"],
+): Pick<SupportedMutableConfigPatch, "permissionAdvisor"> {
+  const picked: NonNullable<SupportedMutableConfigPatch["permissionAdvisor"]> = {
+    ...(permissionAdvisor?.enabled !== undefined ? { enabled: permissionAdvisor.enabled } : {}),
+    ...(permissionAdvisor?.providers !== undefined
+      ? { providers: permissionAdvisor.providers }
+      : {}),
+    ...(permissionAdvisor?.timeoutMs !== undefined
+      ? { timeoutMs: permissionAdvisor.timeoutMs }
+      : {}),
+  };
+  return Object.keys(picked).length > 0 ? { permissionAdvisor: picked } : {};
 }
 
 function mergePatchedToolGroups(
@@ -534,6 +576,7 @@ function pickSupportedPatchFields(patch: MutableDaemonConfigPatch): SupportedMut
     ...(patch.providers !== undefined ? { providers: patch.providers } : {}),
     ...(patch.removeProviders !== undefined ? { removeProviders: patch.removeProviders } : {}),
     ...pickMetadataGenerationPatch(patch.metadataGeneration),
+    ...pickPermissionAdvisorPatch(patch.permissionAdvisor),
     ...(patch.autoArchiveAfterMerge !== undefined
       ? { autoArchiveAfterMerge: patch.autoArchiveAfterMerge }
       : {}),
@@ -708,8 +751,11 @@ export class DaemonConfigStore {
     if (parsedPatch.plugins !== undefined) merged.plugins = parsedPatch.plugins;
     const next = MutableDaemonConfigSchema.parse(
       normalizeMetadataGeneration(
-        omitMetadataGenerationProvidersFromConfig(
-          omitProvidersFromConfig(merged, removedProviders),
+        omitPermissionAdvisorProvidersFromConfig(
+          omitMetadataGenerationProvidersFromConfig(
+            omitProvidersFromConfig(merged, removedProviders),
+            removedProviders,
+          ),
           removedProviders,
         ),
       ),
@@ -1189,6 +1235,7 @@ function mergeMutableAgentPatch(
   if (
     patch.providers === undefined &&
     patch.metadataGeneration === undefined &&
+    patch.permissionAdvisor === undefined &&
     patch.skills === undefined &&
     !hasRestartRecoveryPatch(patch) &&
     patch.idleRuntimeCleanup === undefined &&
@@ -1216,6 +1263,14 @@ function mergeMutableAgentPatch(
   );
   if (nextMetadataGeneration) next["metadataGeneration"] = nextMetadataGeneration;
   else delete next["metadataGeneration"];
+
+  const nextPermissionAdvisor = mergePermissionAdvisorPatch(
+    persistedAgents?.permissionAdvisor,
+    patch.permissionAdvisor,
+    removeProviders,
+  );
+  if (nextPermissionAdvisor) next["permissionAdvisor"] = nextPermissionAdvisor;
+  else delete next["permissionAdvisor"];
 
   if (patch.skills?.selection !== undefined) {
     next["skills"] = { selection: patch.skills.selection };
@@ -1281,6 +1336,30 @@ function mergeMetadataGenerationPatch(
     } else {
       delete next.instructions;
     }
+  }
+
+  return Object.keys(next).length > 0 ? next : undefined;
+}
+
+function mergePermissionAdvisorPatch(
+  persisted: NonNullable<PersistedConfig["agents"]>["permissionAdvisor"],
+  patch: SupportedMutableConfigPatch["permissionAdvisor"],
+  removeProviders: readonly string[],
+): NonNullable<PersistedConfig["agents"]>["permissionAdvisor"] {
+  if (patch === undefined && removeProviders.length === 0) {
+    return persisted;
+  }
+
+  const next: NonNullable<NonNullable<PersistedConfig["agents"]>["permissionAdvisor"]> = {
+    ...persisted,
+  };
+  if (patch?.enabled !== undefined) next.enabled = patch.enabled;
+  if (patch?.timeoutMs !== undefined) next.timeoutMs = patch.timeoutMs;
+  if (patch?.providers !== undefined) {
+    next.providers = patch.providers;
+  } else if (removeProviders.length > 0 && persisted?.providers) {
+    const removed = new Set(removeProviders);
+    next.providers = persisted.providers.filter((entry) => !removed.has(entry.provider));
   }
 
   return Object.keys(next).length > 0 ? next : undefined;
