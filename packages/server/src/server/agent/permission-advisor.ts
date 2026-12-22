@@ -60,7 +60,7 @@ export interface PermissionAdvisorDaemonConfig {
 
 export interface PermissionAdviceGenerationInput {
   prompt: string;
-  providers: readonly StructuredGenerationProvider[];
+  provider: StructuredGenerationProvider;
   timeoutMs: number;
   cwd: string;
   signal?: AbortSignal;
@@ -97,6 +97,174 @@ export class PermissionAdviceAbortError extends Error {
     super("Permission advice generation was canceled");
     this.name = "PermissionAdviceAbortError";
   }
+}
+
+export interface PermissionAdviceAttemptFailure {
+  provider: string;
+  model: string | null;
+  error: string;
+}
+
+export class PermissionAdviceGenerationError extends Error {
+  constructor(public readonly attempts: readonly PermissionAdviceAttemptFailure[]) {
+    super(
+      attempts.length === 0
+        ? "Permission advice generation found no providers to try"
+        : `Permission advice generation failed for all providers: ${attempts
+            .map(
+              (attempt) =>
+                `${attempt.provider}${attempt.model ? `/${attempt.model}` : ""}: ${attempt.error}`,
+            )
+            .join("; ")}`,
+    );
+    this.name = "PermissionAdviceGenerationError";
+  }
+}
+
+// Each provider gets a head start before the next one joins in parallel. Half the
+// budget keeps the ordering meaningful for cost, capped so large budgets do not
+// leave a hung provider unaccompanied for too long.
+export function permissionAdviceHedgeDelayMs(timeoutMs: number): number {
+  return Math.max(1_000, Math.min(5_000, Math.floor(timeoutMs / 2)));
+}
+
+// Hedged waterfall scheduling. Providers start in configured order, a failure
+// advances immediately when nothing else is in flight, and a provider that stays
+// silent past the hedge delay is joined by the next one instead of consuming the
+// whole budget. The first success wins and losers are aborted. Every attempt
+// receives only the time remaining before the shared deadline, so the total wait
+// stays bounded by timeoutMs no matter how many providers join.
+export async function generatePermissionAdviceWithHedgedWaterfall(input: {
+  providers: readonly StructuredGenerationProvider[];
+  timeoutMs: number;
+  signal: AbortSignal;
+  now?: () => number;
+  generateOne: (attempt: {
+    provider: StructuredGenerationProvider;
+    timeoutMs: number;
+    signal: AbortSignal;
+  }) => Promise<AgentPermissionAdviceAssessment>;
+}): Promise<AgentPermissionAdviceAssessment> {
+  const { providers, timeoutMs, signal, generateOne } = input;
+  const now = input.now ?? Date.now;
+  if (providers.length === 0) {
+    throw new PermissionAdviceGenerationError([]);
+  }
+  if (signal.aborted) {
+    throw new PermissionAdviceAbortError();
+  }
+  if (providers.length === 1) {
+    return generateOne({ provider: providers[0]!, timeoutMs, signal });
+  }
+
+  const deadline = now() + timeoutMs;
+  const hedgeDelayMs = permissionAdviceHedgeDelayMs(timeoutMs);
+  const controller = new AbortController();
+
+  return await new Promise<AgentPermissionAdviceAssessment>((resolve, reject) => {
+    let nextIndex = 0;
+    let inFlight = 0;
+    let settled = false;
+    let hedgeTimer: ReturnType<typeof setTimeout> | undefined;
+    const failures: PermissionAdviceAttemptFailure[] = [];
+    const inFlightProviders: PermissionAdviceAttemptFailure[] = [];
+
+    // The deadline is enforced here as a backstop instead of trusting every
+    // attempt to honor its own timeout, so a stuck provider cannot keep the
+    // approval prompt waiting past the configured budget.
+    const deadlineTimer = setTimeout(() => {
+      for (const attempt of inFlightProviders) {
+        failures.push({ ...attempt, error: `timed out after ${timeoutMs}ms` });
+      }
+      finish(() => reject(new PermissionAdviceGenerationError(failures)));
+    }, timeoutMs);
+
+    const finish = (complete: () => void) => {
+      if (settled) {
+        return;
+      }
+      settled = true;
+      clearTimeout(deadlineTimer);
+      if (hedgeTimer !== undefined) {
+        clearTimeout(hedgeTimer);
+        hedgeTimer = undefined;
+      }
+      signal.removeEventListener("abort", onInputAbort);
+      controller.abort();
+      complete();
+    };
+
+    const onInputAbort = () => {
+      finish(() => reject(new PermissionAdviceAbortError()));
+    };
+
+    const scheduleHedge = () => {
+      if (hedgeTimer !== undefined) {
+        clearTimeout(hedgeTimer);
+        hedgeTimer = undefined;
+      }
+      if (nextIndex < providers.length) {
+        hedgeTimer = setTimeout(() => {
+          hedgeTimer = undefined;
+          startNext();
+        }, hedgeDelayMs);
+      }
+    };
+
+    const startNext = () => {
+      if (settled || nextIndex >= providers.length) {
+        return;
+      }
+      const remainingMs = deadline - now();
+      if (remainingMs <= 0) {
+        if (inFlight === 0) {
+          finish(() => reject(new PermissionAdviceGenerationError(failures)));
+        }
+        return;
+      }
+      const provider = providers[nextIndex]!;
+      nextIndex += 1;
+      inFlight += 1;
+      const attemptFailure: PermissionAdviceAttemptFailure = {
+        provider: provider.provider,
+        model: provider.model ?? null,
+        error: "",
+      };
+      inFlightProviders.push(attemptFailure);
+      scheduleHedge();
+      const forgetInFlight = () => {
+        inFlight -= 1;
+        const index = inFlightProviders.indexOf(attemptFailure);
+        if (index >= 0) {
+          inFlightProviders.splice(index, 1);
+        }
+      };
+      void generateOne({ provider, timeoutMs: remainingMs, signal: controller.signal }).then(
+        (assessment) => {
+          forgetInFlight();
+          return finish(() => resolve(assessment));
+        },
+        (error) => {
+          forgetInFlight();
+          failures.push({
+            ...attemptFailure,
+            error: error instanceof Error ? error.message : String(error),
+          });
+          if (settled) {
+            return;
+          }
+          if (inFlight === 0 && nextIndex < providers.length) {
+            startNext();
+          } else if (inFlight === 0) {
+            finish(() => reject(new PermissionAdviceGenerationError(failures)));
+          }
+        },
+      );
+    };
+
+    signal.addEventListener("abort", onInputAbort, { once: true });
+    startNext();
+  });
 }
 
 interface CacheEntry {
@@ -406,7 +574,7 @@ export function createPermissionAdvisor(deps: PermissionAdvisorDependencies) {
         schema: PermissionAdviceAssessmentSchema,
         schemaName: "PermissionAdvice",
         maxRetries: 0,
-        providers: input.providers,
+        providers: [input.provider],
         timeoutMs: input.timeoutMs,
         signal: input.signal,
         persistSession: false,
@@ -464,12 +632,19 @@ export function createPermissionAdvisor(deps: PermissionAdvisorDependencies) {
       if (afterWait && afterWait.expiresAt > now()) {
         return cloneAssessment(afterWait.advice);
       }
-      const generated = await generate({
-        prompt,
+      const generated = await generatePermissionAdviceWithHedgedWaterfall({
         providers,
         timeoutMs: permissionAdviceTimeout(config),
-        cwd: input.target.cwd,
         signal: generationSignal,
+        now,
+        generateOne: ({ provider, timeoutMs, signal }) =>
+          generate({
+            prompt,
+            provider,
+            timeoutMs,
+            cwd: input.target.cwd,
+            signal,
+          }),
       });
       cache.set(fingerprint, {
         expiresAt: now() + PERMISSION_ADVICE_CACHE_TTL_MS,

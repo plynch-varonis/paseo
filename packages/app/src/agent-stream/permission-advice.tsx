@@ -7,6 +7,7 @@ import type {
   AgentPermissionAdvice,
   AgentPermissionAdviceRecommendation,
 } from "@getpaseo/protocol/agent-types";
+import { adviceFactTone } from "@/agent-stream/permission-advice-facts";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
 import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
@@ -66,38 +67,46 @@ export function PermissionAdviceView({ advice }: { advice: AgentPermissionAdvice
       const translationKey = adviceValueTranslationKey(value);
       return translationKey ? t(translationKey) : value.replaceAll("_", " ");
     };
+    const fact = (
+      dimension: string,
+      labelKey: string,
+      value: string,
+      options?: { fullWidth?: boolean },
+    ) => ({
+      label: t(labelKey),
+      value: formatValue(value),
+      tone: adviceFactTone(dimension, value),
+      fullWidth: options?.fullWidth === true,
+    });
     return [
+      fact("risk", "agentStream.permission.advice.labels.risk", advice.risk),
+      fact("effect", "agentStream.permission.advice.labels.effect", advice.effect),
+      fact("necessity", "agentStream.permission.advice.labels.necessity", advice.necessity),
+      fact(
+        "reversibility",
+        "agentStream.permission.advice.labels.reversibility",
+        advice.reversibility,
+      ),
+      fact(
+        "productionImpact",
+        "agentStream.permission.advice.labels.productionImpact",
+        advice.productionImpact,
+      ),
+      fact(
+        "accessBypass",
+        "agentStream.permission.advice.labels.accessBypass",
+        advice.accessBypass,
+      ),
+      fact(
+        "taskRelevance",
+        "agentStream.permission.advice.labels.taskRelevance",
+        advice.taskRelevance,
+      ),
       {
         label: t("agentStream.permission.advice.labels.touches"),
         value: advice.touches.length > 0 ? advice.touches.join(", ") : "—",
-      },
-      {
-        label: t("agentStream.permission.advice.labels.effect"),
-        value: formatValue(advice.effect),
-      },
-      {
-        label: t("agentStream.permission.advice.labels.necessity"),
-        value: formatValue(advice.necessity),
-      },
-      {
-        label: t("agentStream.permission.advice.labels.reversibility"),
-        value: formatValue(advice.reversibility),
-      },
-      {
-        label: t("agentStream.permission.advice.labels.taskRelevance"),
-        value: formatValue(advice.taskRelevance),
-      },
-      {
-        label: t("agentStream.permission.advice.labels.productionImpact"),
-        value: formatValue(advice.productionImpact),
-      },
-      {
-        label: t("agentStream.permission.advice.labels.accessBypass"),
-        value: formatValue(advice.accessBypass),
-      },
-      {
-        label: t("agentStream.permission.advice.labels.risk"),
-        value: formatValue(advice.risk),
+        tone: null,
+        fullWidth: true,
       },
     ];
   }, [advice, t]);
@@ -133,10 +142,18 @@ export function PermissionAdviceView({ advice }: { advice: AgentPermissionAdvice
           <Text style={styles.summary}>{advice.summary}</Text>
           <View style={styles.factsGrid}>
             {facts.map((fact) => (
-              <View key={fact.label} style={styles.fact}>
+              <View key={fact.label} style={[styles.fact, fact.fullWidth && styles.factFullWidth]}>
                 <Text style={styles.factText}>
                   <Text style={styles.factLabel}>{fact.label}: </Text>
-                  <Text style={styles.factValue}>{fact.value}</Text>
+                  <Text
+                    style={[
+                      styles.factValue,
+                      fact.tone === "warning" && styles.factValueWarning,
+                      fact.tone === "danger" && styles.factValueDanger,
+                    ]}
+                  >
+                    {fact.value}
+                  </Text>
                 </Text>
               </View>
             ))}
@@ -200,6 +217,9 @@ const styles = StyleSheet.create((theme) => ({
     flexGrow: 1,
     minWidth: 132,
   },
+  factFullWidth: {
+    flexBasis: "100%",
+  },
   factText: {
     fontSize: theme.fontSize.sm,
     lineHeight: 18,
@@ -210,13 +230,19 @@ const styles = StyleSheet.create((theme) => ({
   factValue: {
     color: theme.colors.foreground,
   },
+  factValueWarning: {
+    color: theme.colors.statusWarning,
+  },
+  factValueDanger: {
+    color: theme.colors.statusDanger,
+  },
   rationale: {
     color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
     lineHeight: 18,
   },
   caveat: {
-    color: theme.colors.foregroundExtraMuted,
+    color: theme.colors.foregroundMuted,
     fontSize: theme.fontSize.sm,
     lineHeight: 18,
   },

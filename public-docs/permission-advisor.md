@@ -57,6 +57,8 @@ A non-empty `providers` list is manual: Paseo tries only those entries, in order
 
 `timeoutMs` is the deadline for the whole provider waterfall, from 1,000 to 30,000 milliseconds. The default is 8,000. Direct file edits apply on `paseo reload`.
 
+Providers run as a hedged waterfall. The first provider starts alone; if it has not answered within half the budget (at most 5 seconds), the next provider joins in parallel instead of waiting for it to fail. A provider that fails quickly hands off to the next one immediately. The first valid answer wins, slower attempts are canceled, and the total wait never exceeds `timeoutMs`. A hung first provider therefore cannot starve the fallbacks, but a slow one may cost an extra generation on the fallback it overlaps.
+
 ## Privacy and limits
 
 The advisor sends the working directory, repository and workspace context, the pending tool call details, and recent user messages to the selected model providers. Paseo truncates large values and redacts common token formats before generation, but redaction is best-effort. Do not enable the advisor for work where those details cannot leave the machine or go to the configured provider.
