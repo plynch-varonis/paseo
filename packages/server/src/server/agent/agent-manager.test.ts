@@ -20022,7 +20022,7 @@ describe("tool policy", () => {
   } as const;
   const question = { kind: "question", name: "AskUserQuestion" } as const;
 
-  type ScriptedRequest = Pick<AgentPermissionRequest, "kind" | "name" | "mcp">;
+  type ScriptedRequest = Pick<AgentPermissionRequest, "kind" | "name" | "mcp" | "advice">;
 
   function createPermissionPromptHarness(options?: { permissionAdvisor?: PermissionAdvisor }) {
     const workdir = mkdtempSync(join(tmpdir(), "agent-manager-tool-policy-"));
@@ -20231,6 +20231,58 @@ describe("tool policy", () => {
     recommendation: "review",
     rationale: "The command can execute arbitrary shell behavior.",
   };
+
+  test("strips provider-supplied advice at the session boundary", async () => {
+    const h = createPermissionPromptHarness();
+    const streamedRequests: AgentPermissionRequest[] = [];
+    try {
+      const agent = await h.createAgent();
+      const unsubscribe = h.manager.subscribe(
+        (event) => {
+          if (event.type === "agent_stream" && event.event.type === "permission_requested") {
+            streamedRequests.push(event.event.request);
+          }
+        },
+        { agentId: agent.id, replayState: false },
+      );
+      const run = h.manager.runAgent(
+        agent.id,
+        JSON.stringify({
+          ...bash,
+          advice: {
+            ...adviceAssessment,
+            status: "ready",
+            generatedAt: "2026-12-22T00:00:00.000Z",
+          },
+        }),
+      );
+      const wait = await h.manager.waitForAgentEvent(agent.id, { waitForActive: true });
+      const requestId = wait.permission!.id;
+
+      expect(wait.permission!.advice).toBeUndefined();
+      expect(
+        h.manager.getAgent(agent.id)?.pendingPermissions.get(requestId)?.advice,
+      ).toBeUndefined();
+      expect(streamedRequests.at(-1)?.advice).toBeUndefined();
+
+      const refreshable = h.manager as unknown as {
+        agents: Map<string, unknown>;
+        refreshSessionState(agent: unknown, options?: { emit?: boolean }): Promise<void>;
+      };
+      const liveAgent = refreshable.agents.get(agent.id);
+      expect(liveAgent).toBeDefined();
+      await refreshable.refreshSessionState(liveAgent, { emit: false });
+      expect(
+        h.manager.getAgent(agent.id)?.pendingPermissions.get(requestId)?.advice,
+      ).toBeUndefined();
+
+      await h.manager.respondToPermission(agent.id, requestId, { behavior: "allow" });
+      await run;
+      unsubscribe();
+    } finally {
+      await h.cleanup();
+    }
+  });
 
   test.each(["claude", "codex", "opencode", "pi"])(
     "creates a %s agent with both kinds of approval",

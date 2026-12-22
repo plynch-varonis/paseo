@@ -346,7 +346,7 @@ export function MetadataGenerationPage({ serverId }: { serverId: string }) {
   const { config, isLoading: isConfigLoading, patchConfig } = useDaemonConfig(serverId);
   // COMPAT(metadataGenerationInstructions): added in v0.18.0, remove gate after 2027-06-01.
   const supportsInstructions = useHostFeature(serverId, "metadataGenerationInstructions");
-  // COMPAT(permissionAdvisor): added after v0.21.5, remove gate after 2027-06-21.
+  // COMPAT(permissionAdvisor): added after v0.22.3, remove gate after 2027-06-22.
   const supportsPermissionAdvisor = useHostFeature(serverId, "permissionAdvisor");
   const docsLink = useMemo(
     () => ({ href: METADATA_GENERATION_DOCS_URL, label: t("settings.metadataGeneration.docs") }),

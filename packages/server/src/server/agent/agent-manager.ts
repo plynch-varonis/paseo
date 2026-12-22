@@ -246,6 +246,21 @@ function submittedPromptText(prompt: AgentPromptInput): string {
     .trim();
 }
 
+function stripProviderPermissionAdvice(request: AgentPermissionRequest): AgentPermissionRequest {
+  if (request.advice === undefined) {
+    return request;
+  }
+  const { advice: _advice, ...stripped } = request;
+  return stripped;
+}
+
+function stripProviderPermissionAdviceEvent(event: AgentStreamEvent): AgentStreamEvent {
+  if (event.type !== "permission_requested" || event.request.advice === undefined) {
+    return event;
+  }
+  return { ...event, request: stripProviderPermissionAdvice(event.request) };
+}
+
 function toSerializableAgentConfig(config: AgentSessionConfig): SerializableAgentConfig {
   return {
     ...(config.modeId ? { modeId: config.modeId } : {}),
@@ -8414,19 +8429,20 @@ export class AgentManager {
     event: AgentStreamEvent,
     delivery?: TimelineDelivery,
   ): void {
+    const sanitizedEvent = stripProviderPermissionAdviceEvent(event);
     this.logger.trace(
       {
         agentId,
-        provider: event.provider,
+        provider: sanitizedEvent.provider,
         sessionId: this.agents.get(agentId)?.persistence?.sessionId ?? undefined,
-        turnId: getAgentStreamEventTurnId(event),
-        event,
+        turnId: getAgentStreamEventTurnId(sanitizedEvent),
+        event: sanitizedEvent,
       },
       "agent.manager.enqueue",
     );
     const steerBarrier = this.steerEventBarriers.get(agentId);
     if (steerBarrier) {
-      steerBarrier.events.push({ event, delivery });
+      steerBarrier.events.push({ event: sanitizedEvent, delivery });
       return;
     }
     const pendingRun = this.runs.getPendingRun(agentId);
@@ -8435,15 +8451,16 @@ export class AgentManager {
       // subagent updates belong to children of turns that already started.
       if (
         pendingRun.holdsRewind &&
-        (event.type === "permission_requested" || event.type === "provider_subagent")
+        (sanitizedEvent.type === "permission_requested" ||
+          sanitizedEvent.type === "provider_subagent")
       ) {
-        this.enqueueSessionQueueItem(agentId, { kind: "event", event, delivery });
+        this.enqueueSessionQueueItem(agentId, { kind: "event", event: sanitizedEvent, delivery });
         return;
       }
-      pendingRun.stagedEvents.push({ event, delivery });
+      pendingRun.stagedEvents.push({ event: sanitizedEvent, delivery });
       return;
     }
-    this.enqueueSessionQueueItem(agentId, { kind: "event", event, delivery });
+    this.enqueueSessionQueueItem(agentId, { kind: "event", event: sanitizedEvent, delivery });
   }
 
   private enqueueSessionQueueItem(agentId: string, item: SessionEventQueueItem): void {
@@ -8743,7 +8760,8 @@ export class AgentManager {
       const previous = agent.pendingPermissions;
       const next = new Map<string, AgentPermissionRequest>();
       const requestFingerprints = this.permissionAdviceRequestFingerprints.get(agent.id);
-      for (const request of pending) {
+      for (const providerRequest of pending) {
+        const request = stripProviderPermissionAdvice(providerRequest);
         const prior = previous.get(request.id);
         const storedFingerprint = requestFingerprints?.get(request.id);
         const fingerprintMatches =

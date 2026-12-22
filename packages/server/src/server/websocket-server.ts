@@ -3796,7 +3796,7 @@ export class VoiceAssistantWebSocketServer {
         resumeOnStartupSetting: true,
         // COMPAT(metadataGenerationInstructions): added in v0.18.0, remove gate after 2027-06-01.
         metadataGenerationInstructions: true,
-        // COMPAT(permissionAdvisor): added after v0.21.5, remove gate after 2027-06-21.
+        // COMPAT(permissionAdvisor): added after v0.22.3, remove gate after 2027-06-22.
         permissionAdvisor: true,
         // COMPAT(terminalRestoreModes): added in v0.1.81, remove gate after 2026-11-23.
         "terminal-restore-modes": true,

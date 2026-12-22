@@ -321,7 +321,7 @@ const MutableMetadataGenerationConfigPatchSchema = z
   })
   .passthrough();
 
-// COMPAT(permissionAdvisor): added after v0.21.5, keep optional while older clients and daemons omit it.
+// COMPAT(permissionAdvisor): added after v0.22.3, keep optional while older clients and daemons omit it.
 const MutablePermissionAdvisorConfigSchema = z
   .object({
     enabled: z.boolean().default(false),
@@ -4896,7 +4896,7 @@ export const ServerInfoStatusPayloadSchema = z
         resumeOnStartupSetting: z.boolean().optional(),
         // COMPAT(metadataGenerationInstructions): added in v0.18.0, remove gate after 2027-06-01.
         metadataGenerationInstructions: z.boolean().optional(),
-        // COMPAT(permissionAdvisor): added after v0.21.5, remove gate after 2027-06-21.
+        // COMPAT(permissionAdvisor): added after v0.22.3, remove gate after 2027-06-22.
         permissionAdvisor: z.boolean().optional(),
         // COMPAT(terminalRestoreModes): added in v0.1.81, remove gate after 2026-11-23.
         "terminal-restore-modes": z.boolean().optional(),
