@@ -1,7 +1,7 @@
 import { z } from "zod";
 import Ajv, { type ErrorObject, type Options as AjvOptions } from "ajv";
 import type { AgentProvider, AgentSessionConfig } from "./agent-sdk-types.js";
-import type { AgentManager } from "./agent-manager.js";
+import type { AgentManager, ProviderAvailability } from "./agent-manager.js";
 
 export interface StructuredGenerationLogger {
   info: (obj: object, msg?: string) => void;
@@ -62,6 +62,28 @@ export class StructuredAgentAbortError extends Error {
     super("Structured generation was canceled");
     this.name = "StructuredAgentAbortError";
   }
+}
+
+function throwIfStructuredGenerationAborted(signal: AbortSignal | undefined): void {
+  if (signal?.aborted) {
+    throw new StructuredAgentAbortError();
+  }
+}
+
+function createUnavailableAttempt(
+  candidate: StructuredGenerationProvider,
+  availabilityEntry: ProviderAvailability,
+): StructuredGenerationAttempt {
+  return {
+    provider: candidate.provider,
+    model: candidate.model ?? null,
+    available: false,
+    error: availabilityEntry.error ?? null,
+  };
+}
+
+function unavailableReason(availabilityEntry: ProviderAvailability): string {
+  return availabilityEntry.error ?? "unavailable";
 }
 
 export class StructuredAgentFallbackError extends Error {
@@ -392,9 +414,7 @@ export async function generateStructuredAgentResponse<T>(
     options;
   const timeoutMs = options.timeoutMs ?? DEFAULT_STRUCTURED_GENERATION_TIMEOUT_MS;
   const signal = options.signal;
-  if (signal?.aborted) {
-    throw new StructuredAgentAbortError();
-  }
+  throwIfStructuredGenerationAborted(signal);
   const agent = await manager.createAgent(agentConfig, agentId, {
     persistSession,
     workspaceId: undefined,
@@ -480,9 +500,7 @@ export async function generateStructuredAgentResponseWithFallback<T>(
     runner,
   } = options;
 
-  if (signal?.aborted) {
-    throw new StructuredAgentAbortError();
-  }
+  throwIfStructuredGenerationAborted(signal);
   if (providers.length === 0) {
     throw new StructuredAgentFallbackError([]);
   }
@@ -521,15 +539,14 @@ export async function generateStructuredAgentResponseWithFallback<T>(
 
     const availabilityEntry = await manager.getProviderAvailability(candidate.provider);
     if (!availabilityEntry.available) {
-      const reason = availabilityEntry.error ?? "unavailable";
-      attempts.push({
-        provider: candidate.provider,
-        model: candidate.model ?? null,
-        available: false,
-        error: availabilityEntry.error ?? null,
-      });
+      attempts.push(createUnavailableAttempt(candidate, availabilityEntry));
       logger?.warn(
-        { provider: candidate.provider, model: candidate.model, schemaName, reason },
+        {
+          provider: candidate.provider,
+          model: candidate.model,
+          schemaName,
+          reason: unavailableReason(availabilityEntry),
+        },
         "Structured generation: skipping unavailable provider",
       );
       continue;

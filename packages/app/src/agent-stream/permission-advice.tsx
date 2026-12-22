@@ -3,63 +3,56 @@ import { useTranslation } from "react-i18next";
 import { Text, View } from "react-native";
 import { StyleSheet, withUnistyles } from "react-native-unistyles";
 import Sparkles from "lucide-react-native/icons/sparkles";
-import type { AgentPermissionAdvice } from "@getpaseo/protocol/agent-types";
+import type {
+  AgentPermissionAdvice,
+  AgentPermissionAdviceRecommendation,
+} from "@getpaseo/protocol/agent-types";
 import { LoadingSpinner } from "@/components/ui/loading-spinner";
 import { mutedIconColorMapping } from "@/components/ui/icon-color";
-import { StatusBadge } from "@/components/ui/status-badge";
+import { StatusBadge, type StatusBadgeVariant } from "@/components/ui/status-badge";
 
 const AdvisorIcon = withUnistyles(Sparkles, mutedIconColorMapping);
 const ThemedLoadingSpinner = withUnistyles(LoadingSpinner, mutedIconColorMapping);
 
-function adviceValueTranslationKey(value: string) {
-  switch (value) {
-    case "read":
-      return "agentStream.permission.advice.values.read" as const;
-    case "write":
-      return "agentStream.permission.advice.values.write" as const;
-    case "execute":
-      return "agentStream.permission.advice.values.execute" as const;
-    case "network":
-      return "agentStream.permission.advice.values.network" as const;
-    case "mixed":
-      return "agentStream.permission.advice.values.mixed" as const;
-    case "unknown":
-      return "agentStream.permission.advice.values.unknown" as const;
-    case "needed":
-      return "agentStream.permission.advice.values.needed" as const;
-    case "unclear":
-      return "agentStream.permission.advice.values.unclear" as const;
-    case "unnecessary":
-      return "agentStream.permission.advice.values.unnecessary" as const;
-    case "reversible":
-      return "agentStream.permission.advice.values.reversible" as const;
-    case "hard_to_reverse":
-      return "agentStream.permission.advice.values.hardToReverse" as const;
-    case "irreversible":
-      return "agentStream.permission.advice.values.irreversible" as const;
-    case "on_topic":
-      return "agentStream.permission.advice.values.onTopic" as const;
-    case "off_topic":
-      return "agentStream.permission.advice.values.offTopic" as const;
-    case "none":
-      return "agentStream.permission.advice.values.none" as const;
-    case "possible":
-      return "agentStream.permission.advice.values.possible" as const;
-    case "likely":
-      return "agentStream.permission.advice.values.likely" as const;
-    case "no":
-      return "agentStream.permission.advice.values.no" as const;
-    case "yes":
-      return "agentStream.permission.advice.values.yes" as const;
-    case "low":
-      return "agentStream.permission.advice.values.low" as const;
-    case "medium":
-      return "agentStream.permission.advice.values.medium" as const;
-    case "high":
-      return "agentStream.permission.advice.values.high" as const;
-    default:
-      return null;
-  }
+const ADVICE_VALUE_TRANSLATION_KEYS: Record<string, string> = {
+  read: "agentStream.permission.advice.values.read",
+  write: "agentStream.permission.advice.values.write",
+  execute: "agentStream.permission.advice.values.execute",
+  network: "agentStream.permission.advice.values.network",
+  mixed: "agentStream.permission.advice.values.mixed",
+  unknown: "agentStream.permission.advice.values.unknown",
+  needed: "agentStream.permission.advice.values.needed",
+  unclear: "agentStream.permission.advice.values.unclear",
+  unnecessary: "agentStream.permission.advice.values.unnecessary",
+  reversible: "agentStream.permission.advice.values.reversible",
+  hard_to_reverse: "agentStream.permission.advice.values.hardToReverse",
+  irreversible: "agentStream.permission.advice.values.irreversible",
+  on_topic: "agentStream.permission.advice.values.onTopic",
+  off_topic: "agentStream.permission.advice.values.offTopic",
+  none: "agentStream.permission.advice.values.none",
+  possible: "agentStream.permission.advice.values.possible",
+  likely: "agentStream.permission.advice.values.likely",
+  no: "agentStream.permission.advice.values.no",
+  yes: "agentStream.permission.advice.values.yes",
+  low: "agentStream.permission.advice.values.low",
+  medium: "agentStream.permission.advice.values.medium",
+  high: "agentStream.permission.advice.values.high",
+};
+
+const RECOMMENDATION_TRANSLATION_KEYS: Record<AgentPermissionAdviceRecommendation, string> = {
+  allow: "agentStream.permission.advice.recommendations.allow",
+  review: "agentStream.permission.advice.recommendations.review",
+  deny: "agentStream.permission.advice.recommendations.deny",
+};
+
+const RECOMMENDATION_VARIANTS: Record<AgentPermissionAdviceRecommendation, StatusBadgeVariant> = {
+  allow: "success",
+  review: "warning",
+  deny: "error",
+};
+
+function adviceValueTranslationKey(value: string): string | null {
+  return ADVICE_VALUE_TRANSLATION_KEYS[value] ?? null;
 }
 
 export function PermissionAdviceView({ advice }: { advice: AgentPermissionAdvice }) {
@@ -110,16 +103,10 @@ export function PermissionAdviceView({ advice }: { advice: AgentPermissionAdvice
   }, [advice, t]);
 
   const recommendation = advice.status === "ready" ? advice.recommendation : null;
-  const recommendationLabel =
-    recommendation === "allow"
-      ? t("agentStream.permission.advice.recommendations.allow")
-      : recommendation === "review"
-        ? t("agentStream.permission.advice.recommendations.review")
-        : recommendation === "deny"
-          ? t("agentStream.permission.advice.recommendations.deny")
-          : null;
-  const recommendationVariant =
-    recommendation === "allow" ? "success" : recommendation === "review" ? "warning" : "error";
+  const recommendationLabel = recommendation
+    ? t(RECOMMENDATION_TRANSLATION_KEYS[recommendation])
+    : null;
+  const recommendationVariant = recommendation ? RECOMMENDATION_VARIANTS[recommendation] : "muted";
 
   return (
     <View style={styles.container}>

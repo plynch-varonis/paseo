@@ -3177,7 +3177,8 @@ export const ptBR: TranslationResources = {
         "Exemplo: Escreva em português. Mantenha o estilo coerente entre títulos e commits. Não use travessões.",
       permissionAdvisor: {
         title: "Consultor de permissões",
-        description: "Mostra uma avaliação de risco gerada por IA dentro dos avisos de aprovação de ferramentas",
+        description:
+          "Mostra uma avaliação de risco gerada por IA dentro dos avisos de aprovação de ferramentas",
         enable: "Consultor de permissões",
         enableHint:
           "Envia os detalhes da chamada pendente e as mensagens recentes do usuário para o modelo de metadados selecionado. A avaliação é consultiva; você decide.",

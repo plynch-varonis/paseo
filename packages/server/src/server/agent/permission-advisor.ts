@@ -290,12 +290,13 @@ function stableStringify(value: unknown, seen = new WeakSet<object>()): string {
 }
 
 function serializedForPrompt(value: unknown): string {
-  return truncateText(JSON.stringify(sanitizePromptValue(value) ?? null, null, 2), MAX_SERIALIZED_CHARS);
+  return truncateText(
+    JSON.stringify(sanitizePromptValue(value) ?? null, null, 2),
+    MAX_SERIALIZED_CHARS,
+  );
 }
 
-export function createPermissionAdviceRequestFingerprint(
-  request: AgentPermissionRequest,
-): string {
+export function createPermissionAdviceRequestFingerprint(request: AgentPermissionRequest): string {
   return createHash("sha256")
     .update(
       stableStringify({
@@ -382,9 +383,11 @@ function permissionAdviceTimeout(config: PermissionAdvisorDaemonConfig | null | 
 function configuredAdviceProviders(
   config: PermissionAdvisorDaemonConfig | null | undefined,
 ): NonNullable<NonNullable<PermissionAdvisorDaemonConfig["metadataGeneration"]>["providers"]> {
-  return (
-    config?.permissionAdvisor?.providers ?? config?.metadataGeneration?.providers ?? []
-  ) as NonNullable<NonNullable<PermissionAdvisorDaemonConfig["metadataGeneration"]>["providers"]>;
+  return (config?.permissionAdvisor?.providers ??
+    config?.metadataGeneration?.providers ??
+    []) as NonNullable<
+    NonNullable<PermissionAdvisorDaemonConfig["metadataGeneration"]>["providers"]
+  >;
 }
 
 export function createPermissionAdvisor(deps: PermissionAdvisorDependencies) {

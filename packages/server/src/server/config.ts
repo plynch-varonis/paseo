@@ -736,6 +736,21 @@ export function resolveConfigFromPersisted(
   };
 }
 
+function resolveReloadableAgentSettings(persisted: PersistedConfig) {
+  const agents = persisted.agents;
+  return {
+    skillSelection: agents?.skills?.selection,
+    idleRuntimeCleanup: agents?.idleRuntimeCleanup ?? true,
+    ...resolveRestartRecoveryConfig(agents),
+    providerCatalogRefreshTimeoutMs: agents?.catalogRefreshTimeoutMs,
+    metadataGeneration: agents?.metadataGeneration,
+    permissionAdvisor: agents?.permissionAdvisor,
+    providerOverrides: extractProviderOverrides(
+      agents?.providers as Record<string, unknown> | undefined,
+    ),
+  };
+}
+
 export function resolveReloadableConfig(
   persisted: PersistedConfig,
   options?: ResolveConfigFromPersistedOptions,
@@ -755,19 +770,11 @@ export function resolveReloadableConfig(
     corsAllowedOrigins: resolveCorsAllowedOrigins(env, persisted),
     git: resolveGitProcessConfig(env, persisted),
     enableTerminalAgentHooks: persisted.daemon?.enableTerminalAgentHooks ?? false,
-    skillSelection: persisted.agents?.skills?.selection,
     pluginsEnabled: persisted.pluginsEnabled ?? false,
     plugins: persisted.plugins,
     relayEnabled: relay.enabled,
     relayRequireProtectedSecurity: relay.requireProtectedSecurity,
-    idleRuntimeCleanup: persisted.agents?.idleRuntimeCleanup ?? true,
-    ...resolveRestartRecoveryConfig(persisted.agents),
-    providerCatalogRefreshTimeoutMs: persisted.agents?.catalogRefreshTimeoutMs,
-    metadataGeneration: persisted.agents?.metadataGeneration,
-    permissionAdvisor: persisted.agents?.permissionAdvisor,
-    providerOverrides: extractProviderOverrides(
-      persisted.agents?.providers as Record<string, unknown> | undefined,
-    ),
+    ...resolveReloadableAgentSettings(persisted),
     overrideControlledPaths: resolveOverrideControlledPaths(env, cli, persisted),
   };
 }

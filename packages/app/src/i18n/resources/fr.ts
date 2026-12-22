@@ -3260,7 +3260,8 @@ export const fr: TranslationResources = {
         "Exemple : Écrire en français. Garder une formulation cohérente entre les titres et les commits. Ne pas utiliser de tirets cadratins.",
       permissionAdvisor: {
         title: "Conseiller de permissions",
-        description: "Affiche une évaluation des risques générée par IA dans les invites d'approbation d'outils",
+        description:
+          "Affiche une évaluation des risques générée par IA dans les invites d'approbation d'outils",
         enable: "Conseiller de permissions",
         enableHint:
           "Envoie les détails de l'appel d'outil en attente et les messages récents de l'utilisateur au modèle de métadonnées sélectionné. L'évaluation est indicative ; vous décidez.",

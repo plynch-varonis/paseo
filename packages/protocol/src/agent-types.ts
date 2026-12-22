@@ -567,7 +567,13 @@ export interface AgentPermissionAction {
   intent?: "implement" | "implement_resume" | "dismiss";
 }
 
-export type AgentPermissionAdviceEffect = "read" | "write" | "execute" | "network" | "mixed" | "unknown";
+export type AgentPermissionAdviceEffect =
+  | "read"
+  | "write"
+  | "execute"
+  | "network"
+  | "mixed"
+  | "unknown";
 export type AgentPermissionAdviceNecessity = "needed" | "unclear" | "unnecessary";
 export type AgentPermissionAdviceReversibility =
   | "reversible"

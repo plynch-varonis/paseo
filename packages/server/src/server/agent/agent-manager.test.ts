@@ -20514,9 +20514,12 @@ describe("tool policy", () => {
           h.session(agent.id)?.replacePendingRequestForRefresh(requestId, {});
         }
         const refreshable = h.manager as unknown as {
+          agents: Map<string, unknown>;
           refreshSessionState(agent: unknown, options?: { emit?: boolean }): Promise<void>;
         };
-        await refreshable.refreshSessionState(h.manager.getAgent(agent.id), { emit: false });
+        const liveAgent = refreshable.agents.get(agent.id);
+        expect(liveAgent).toBeDefined();
+        await refreshable.refreshSessionState(liveAgent, { emit: false });
 
         const advice = h.manager.getAgent(agent.id)?.pendingPermissions.get(requestId)?.advice;
         if (shouldPreserve) {
@@ -20533,11 +20536,14 @@ describe("tool policy", () => {
     },
   );
 
-  test("advisor failure removes pending advice without affecting the approval", async () => {
+  test("does not attach stale advice when the request changes while generation is pending", async () => {
+    const generationStarted = deferred<void>();
+    const finishGeneration = deferred<AgentPermissionAdviceAssessment>();
     const permissionAdvisor: PermissionAdvisor = {
       isEnabled: () => true,
-      advise: async () => {
-        throw new Error("model unavailable");
+      advise: () => {
+        generationStarted.resolve();
+        return finishGeneration.promise.then((advice) => ({ fingerprint: "fp", advice }));
       },
     };
     const h = createPermissionPromptHarness({ permissionAdvisor });
@@ -20546,10 +20552,61 @@ describe("tool policy", () => {
       const run = h.manager.runAgent(agent.id, JSON.stringify(bash));
       const wait = await h.manager.waitForAgentEvent(agent.id, { waitForActive: true });
       const requestId = wait.permission!.id;
+      await generationStarted.promise;
+      expect(h.manager.getAgent(agent.id)?.pendingPermissions.get(requestId)?.advice).toEqual({
+        status: "pending",
+      });
+
+      h.session(agent.id)?.replacePendingRequestForRefresh(requestId, {
+        description: "the request changed",
+      });
+      const refreshable = h.manager as unknown as {
+        agents: Map<string, unknown>;
+        refreshSessionState(agent: unknown, options?: { emit?: boolean }): Promise<void>;
+      };
+      const liveAgent = refreshable.agents.get(agent.id);
+      expect(liveAgent).toBeDefined();
+      await refreshable.refreshSessionState(liveAgent, { emit: false });
+      expect(
+        h.manager.getAgent(agent.id)?.pendingPermissions.get(requestId)?.advice,
+      ).toBeUndefined();
+
+      finishGeneration.resolve(adviceAssessment);
+      await h.manager.flush();
+      expect(
+        h.manager.getAgent(agent.id)?.pendingPermissions.get(requestId)?.advice,
+      ).toBeUndefined();
+
+      await h.manager.respondToPermission(agent.id, requestId, { behavior: "allow" });
+      await run;
+    } finally {
+      finishGeneration.resolve(adviceAssessment);
+      await h.cleanup();
+    }
+  });
+
+  test("advisor failure removes pending advice without affecting the approval", async () => {
+    const generationStarted = deferred<void>();
+    const finishGeneration = deferred<AgentPermissionAdviceAssessment>();
+    const permissionAdvisor: PermissionAdvisor = {
+      isEnabled: () => true,
+      advise: () => {
+        generationStarted.resolve();
+        return finishGeneration.promise.then((advice) => ({ fingerprint: "fp", advice }));
+      },
+    };
+    const h = createPermissionPromptHarness({ permissionAdvisor });
+    try {
+      const agent = await h.createAgent();
+      const run = h.manager.runAgent(agent.id, JSON.stringify(bash));
+      const wait = await h.manager.waitForAgentEvent(agent.id, { waitForActive: true });
+      const requestId = wait.permission!.id;
+      await generationStarted.promise;
 
       expect(h.manager.getAgent(agent.id)?.pendingPermissions.get(requestId)?.advice).toEqual({
         status: "pending",
       });
+      finishGeneration.reject(new Error("model unavailable"));
       await vi.waitFor(() => {
         expect(
           h.manager.getAgent(agent.id)?.pendingPermissions.get(requestId)?.advice,

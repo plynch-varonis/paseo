@@ -3195,7 +3195,8 @@ export const es: TranslationResources = {
         "Ejemplo: Escribe en español. Mantén un estilo coherente entre títulos y commits. No uses rayas largas.",
       permissionAdvisor: {
         title: "Asesor de permisos",
-        description: "Muestra una evaluación de riesgos generada por IA dentro de los avisos de aprobación de herramientas",
+        description:
+          "Muestra una evaluación de riesgos generada por IA dentro de los avisos de aprobación de herramientas",
         enable: "Asesor de permisos",
         enableHint:
           "Envía los detalles de la llamada pendiente y los mensajes recientes del usuario al modelo de metadatos seleccionado. La evaluación es orientativa; tú decides.",

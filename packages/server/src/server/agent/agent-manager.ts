@@ -8745,9 +8745,15 @@ export class AgentManager {
       const requestFingerprints = this.permissionAdviceRequestFingerprints.get(agent.id);
       for (const request of pending) {
         const prior = previous.get(request.id);
-        const preservesAdvice =
-          prior?.advice !== undefined &&
-          requestFingerprints?.get(request.id) === createPermissionAdviceRequestFingerprint(request);
+        const storedFingerprint = requestFingerprints?.get(request.id);
+        const fingerprintMatches =
+          storedFingerprint !== undefined &&
+          storedFingerprint === createPermissionAdviceRequestFingerprint(request);
+        if (!fingerprintMatches && storedFingerprint !== undefined) {
+          this.cancelPermissionAdviceTask(agent.id, request.id);
+          this.deletePermissionAdviceFingerprint(agent.id, request.id);
+        }
+        const preservesAdvice = prior?.advice !== undefined && fingerprintMatches;
         next.set(request.id, preservesAdvice ? { ...request, advice: prior.advice } : request);
       }
       for (const requestId of previous.keys()) {
@@ -9501,6 +9507,12 @@ export class AgentManager {
       if (!current || !pending) {
         return;
       }
+      if (
+        createPermissionAdviceRequestFingerprint(pending) !==
+        createPermissionAdviceRequestFingerprint(input.request)
+      ) {
+        return;
+      }
       current.pendingPermissions.set(input.request.id, {
         ...pending,
         advice: {
@@ -9542,10 +9554,7 @@ export class AgentManager {
     }
   }
 
-  private clearPendingPermissionAdvice(
-    agent: ActiveManagedAgent,
-    requestId: string,
-  ): boolean {
+  private clearPendingPermissionAdvice(agent: ActiveManagedAgent, requestId: string): boolean {
     const pending = agent.pendingPermissions.get(requestId);
     if (pending?.advice?.status !== "pending") {
       return false;
@@ -9564,10 +9573,7 @@ export class AgentManager {
     }
   }
 
-  private removePendingPermission(
-    agent: ActiveManagedAgent,
-    requestId: string,
-  ): void {
+  private removePendingPermission(agent: ActiveManagedAgent, requestId: string): void {
     agent.pendingPermissions.delete(requestId);
     this.deletePermissionAdviceFingerprint(agent.id, requestId);
   }

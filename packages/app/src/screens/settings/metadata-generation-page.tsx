@@ -307,16 +307,18 @@ function PermissionAdvisorRow({
     (nextEnabled: boolean) => {
       setIsSaving(true);
       setError(null);
-      void patchConfig({ permissionAdvisor: { enabled: nextEnabled } })
-        .then((updated) => {
+      void (async () => {
+        try {
+          const updated = await patchConfig({ permissionAdvisor: { enabled: nextEnabled } });
           if (!updated) {
             throw new Error(t("workspace.terminal.hostDisconnected"));
           }
-        })
-        .catch((patchError) => {
+        } catch (patchError) {
           setError(patchError instanceof Error ? patchError.message : String(patchError));
-        })
-        .finally(() => setIsSaving(false));
+        } finally {
+          setIsSaving(false);
+        }
+      })();
     },
     [patchConfig, t],
   );
